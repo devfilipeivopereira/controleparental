@@ -64,9 +64,9 @@ docker secret ls --format '{{.Name}}'
 ## Imagem e stack
 
 ```sh
-docker build -t nextdns-parental-control:0.1.3 .
+docker build -t nextdns-parental-control:0.1.6 .
 
-export APP_IMAGE=nextdns-parental-control:0.1.3
+export APP_IMAGE=nextdns-parental-control:0.1.6
 export ADMIN_USER_ID=UUID_DO_ADMIN
 export NEXTDNS_PROFILE_ID=ID_DO_PERFIL
 
@@ -93,7 +93,9 @@ O campo de portas deve ser `null`. Na tela Integração:
 3. execute **Sincronizar agora**;
 4. verifique que nenhuma regra ou configuração externa foi modificada.
 
-## Piloto controlado
+## Piloto controlado e opcional
+
+Não execute este piloto automaticamente. Obtenha autorização do responsável pela rede para gerar a consulta DNS e criar a regra temporária.
 
 1. Crie uma regra para `example.com` com janela curta.
 2. Use cota de um minuto.

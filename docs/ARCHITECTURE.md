@@ -23,8 +23,10 @@ flowchart LR
 
 O backend e o frontend são entregues em um único container. O Express serve os arquivos compilados do React e expõe a API. Dois processos lógicos em segundo plano compartilham a mesma instância:
 
-- coletor: faz backfill desde o checkpoint menos cinco minutos, percorre cursores e mantém o stream SSE;
+- coletor: faz backfill desde o checkpoint menos cinco minutos, percorre cursores até a primeira página vazia e mantém uma única conexão SSE;
 - reconciliador: reavalia as regras a cada minuto e verifica divergências no NextDNS a cada 15 minutos.
+
+Sem checkpoint e sem regras ativas, o coletor não percorre o dia inteiro: começa em `agora - 5 minutos` e não carrega o catálogo de serviços. Essa inicialização reduz chamadas inúteis e evita seguir indefinidamente cursores retornados pela API beta após o fim dos dados.
 
 ## Organização do código
 

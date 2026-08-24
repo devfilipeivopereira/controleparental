@@ -8,6 +8,105 @@ import { UsageRepository } from "../../src/db/usage-repository.js";
 import { NextDnsLogIngestor, type NextDnsLogSource } from "../../src/worker/log-ingestor.js";
 
 describe("NextDnsLogIngestor", () => {
+  test("uses only the recovery window when a new installation has no rules", async () => {
+    const database = newDb();
+    const adapter = database.adapters.createPg();
+    const pool = new adapter.Pool() as Pool;
+    await runMigrations(pool);
+    const rules = new RuleRepository(pool);
+    const usage = new UsageRepository(pool);
+    const sync = new SyncRepository(pool);
+    const requestedFrom: Date[] = [];
+    const source: NextDnsLogSource = {
+      async getLogsPage(input) {
+        requestedFrom.push(input.from);
+        if (requestedFrom.length > 1) {
+          throw new Error("cursor posterior ao stream.id não deveria ser consultado");
+        }
+        return {
+          events: [
+            {
+              timestamp: "2026-08-24T13:59:00Z",
+              domain: "example.com",
+              status: "default" as const,
+            },
+          ],
+          nextCursor: "cursor-after-latest",
+          streamId: "stream-empty",
+        };
+      },
+      async *streamLogs() {},
+    };
+    const getServiceDomains = vi.fn(async () => new Map<string, string[]>());
+    const ingestor = new NextDnsLogIngestor({
+      source,
+      ruleRepository: rules,
+      usageRepository: usage,
+      syncRepository: sync,
+      getServiceDomains,
+      timezone: "America/Sao_Paulo",
+    });
+
+    await ingestor.backfill(new Date("2026-08-24T14:00:00Z"));
+
+    expect(requestedFrom).toEqual([new Date("2026-08-24T13:55:00Z")]);
+    expect(getServiceDomains).not.toHaveBeenCalled();
+    expect((await sync.get()).lastEventId).toBe("stream-empty");
+    expect((await sync.get()).state).toBe("healthy");
+  });
+
+  test("stops pagination when NextDNS returns an empty page with another cursor", async () => {
+    const database = newDb();
+    const adapter = database.adapters.createPg();
+    const pool = new adapter.Pool() as Pool;
+    await runMigrations(pool);
+    const rules = new RuleRepository(pool);
+    const usage = new UsageRepository(pool);
+    const sync = new SyncRepository(pool);
+    let requests = 0;
+    const source: NextDnsLogSource = {
+      async getLogsPage() {
+        requests += 1;
+        if (requests === 1) {
+          return {
+            events: [
+              {
+                timestamp: "2026-08-24T13:59:00Z",
+                domain: "example.com",
+                status: "default" as const,
+              },
+            ],
+            nextCursor: "cursor-1",
+            streamId: null,
+          };
+        }
+        if (requests === 2) {
+          return {
+            events: [],
+            nextCursor: "cursor-2",
+            streamId: "stream-latest",
+          };
+        }
+        throw new Error("paginação não deveria continuar após uma página vazia");
+      },
+      async *streamLogs() {},
+    };
+    const ingestor = new NextDnsLogIngestor({
+      source,
+      ruleRepository: rules,
+      usageRepository: usage,
+      syncRepository: sync,
+      getServiceDomains: async () => new Map(),
+      timezone: "America/Sao_Paulo",
+    });
+
+    await ingestor.backfill(new Date("2026-08-24T14:00:00Z"));
+
+    expect(requests).toBe(2);
+    expect((await sync.get()).lastEventId).toBe("stream-latest");
+    expect((await sync.get()).state).toBe("healthy");
+  });
+
   test("backfills paginated logs, resumes the stream and deduplicates overlap", async () => {
     const database = newDb();
     const adapter = database.adapters.createPg();

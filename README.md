@@ -70,18 +70,21 @@ O procedimento completo e os critérios de validação estão em [docs/DEPLOYMEN
 5. Exporte `ADMIN_USER_ID`, `NEXTDNS_PROFILE_ID` e `APP_IMAGE`; construa a imagem e implante:
 
    ```sh
-   docker build -t nextdns-parental-control:0.1.3 .
+   docker build -t nextdns-parental-control:0.1.6 .
    docker stack deploy -c deploy/stack.yml nextdns-parental
    ```
 
 O serviço não publica portas e se conecta somente à rede externa `FilipeNet`. O Traefik encaminha HTTPS para a porta interna 3000.
 
-## Piloto seguro
+## Piloto opcional
 
 - Suba inicialmente sem regras e teste a conexão na tela Integração.
-- Crie uma regra para `example.com` com janela curta e cota de um minuto.
+- Não gere tráfego de teste automaticamente. Só faça o piloto após autorização do responsável pela rede.
+- Quando autorizado, crie uma regra para `example.com` com janela curta e cota de um minuto.
 - Valide liberação temporária e reinicie a task pelo Portainer para confirmar checkpoint/backfill.
 - Confirme com `docker service ls`, `docker service ps`, `/health` e `ss -lntup` que serviços existentes seguem saudáveis e nenhuma nova porta foi publicada.
+
+O coletor economiza chamadas mantendo uma única conexão SSE. Em uma instalação sem regras e sem checkpoint, consulta apenas os cinco minutos anteriores; a paginação termina ao receber uma página vazia, mesmo que a API beta ainda devolva outro cursor.
 
 ## Backup e restauração
 

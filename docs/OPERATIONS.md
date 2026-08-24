@@ -34,6 +34,8 @@ Regras apenas de horário continuam sendo avaliadas normalmente durante falha de
 
 O coletor retoma do último evento persistido menos cinco minutos. O intervalo sobreposto é intencional e seguro porque cada evento recebe fingerprint SHA-256 e inserção idempotente. Depois do backfill, o stream SSE usa o último `stream.id` conhecido.
 
+Em uma instalação nova sem regras, o primeiro backfill cobre somente cinco minutos. A paginação encerra na primeira página vazia, ainda que o NextDNS retorne outro cursor. Não use sincronização manual repetitiva: em operação normal, a conexão SSE persistente recebe os novos eventos sem polling.
+
 ## Retenção
 
 - eventos DNS detalhados: 30 dias;

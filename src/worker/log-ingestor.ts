@@ -32,23 +32,34 @@ export class NextDnsLogIngestor {
   async backfill(now = new Date()): Promise<void> {
     try {
       const state = await this.options.syncRepository.get();
-      const from = state.lastEventAt
-        ? new Date(state.lastEventAt.getTime() - 5 * 60_000)
-        : startOfLocalDay(now, this.options.timezone);
+      let shouldProcessEvents = true;
+      let from: Date;
+      if (state.lastEventAt) {
+        from = new Date(state.lastEventAt.getTime() - 5 * 60_000);
+      } else {
+        const rules = await this.options.ruleRepository.list();
+        shouldProcessEvents = rules.some((rule) => rule.enabled && rule.targets.length > 0);
+        from = shouldProcessEvents
+          ? startOfLocalDay(now, this.options.timezone)
+          : new Date(now.getTime() - 5 * 60_000);
+      }
       let cursor: string | undefined;
       let streamId = state.lastEventId;
       let lastEventAt = state.lastEventAt;
       do {
         const page = await this.options.source.getLogsPage({ from, ...(cursor ? { cursor } : {}) });
         for (const event of page.events) {
-          await this.processEvent(event);
+          if (shouldProcessEvents) await this.processEvent(event);
           const timestamp = new Date(event.timestamp);
           if (!Number.isNaN(timestamp.getTime()) && (!lastEventAt || timestamp > lastEventAt)) {
             lastEventAt = timestamp;
           }
         }
-        cursor = page.nextCursor ?? undefined;
         streamId = page.streamId ?? streamId;
+        cursor =
+          page.events.length > 0 && !page.streamId
+            ? (page.nextCursor ?? undefined)
+            : undefined;
       } while (cursor);
       await this.options.syncRepository.markHealthy({ lastEventId: streamId, lastEventAt });
     } catch (error) {
