@@ -2,6 +2,26 @@
 
 Painel privado para agenda exata e cota diária estimada por atividade DNS. A aplicação usa NextDNS para aplicar bloqueios, Supabase Auth para autenticação e o PostgreSQL 15 do Supabase no schema isolado `parental_control`.
 
+## Funcionalidades
+
+- Regras para serviços conhecidos, categorias NextDNS e domínios personalizados.
+- Várias janelas por dia, inclusive intervalos que atravessam a meia-noite.
+- Cotas diárias diferentes para cada dia da semana.
+- Exceções de liberação ou bloqueio por 15, 30, 60 minutos ou até um horário.
+- Histórico das consultas DNS relacionadas aos alvos controlados.
+- Auditoria de login, regras, exceções e sincronizações manuais.
+- Coleta paginada e contínua dos logs NextDNS com checkpoint e deduplicação.
+- Interface responsiva em português, protegida por um único administrador Supabase.
+
+## Documentação
+
+- [Arquitetura e modelo de decisão](docs/ARCHITECTURE.md)
+- [Referência da API HTTP](docs/API.md)
+- [Implantação no Docker Swarm](docs/DEPLOYMENT.md)
+- [Operação, backup e recuperação](docs/OPERATIONS.md)
+- [Modelo de segurança](docs/SECURITY.md)
+- [Desenvolvimento, testes e CI](docs/DEVELOPMENT.md)
+
 ## Limites conhecidos
 
 - A agenda é exata; a cota é uma estimativa de atividade DNS em janelas de cinco minutos.
@@ -27,6 +47,8 @@ O workflow `.github/workflows/ci.yml` executa typecheck, testes unitários/de in
 Variáveis e secrets necessários estão documentados em `.env.example` e `deploy/stack.yml`. Nunca armazene valores reais no repositório.
 
 ## Implantação no Swarm
+
+O procedimento completo e os critérios de validação estão em [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). O resumo abaixo serve apenas como referência rápida.
 
 1. Confirme no NextDNS que os logs estão habilitados e que nomes de domínio não estão ocultos. Não altere essa configuração sem autorização explícita.
 2. Crie um registro DNS A: `dns.filipeivopereira.com` → `167.86.110.57`.
@@ -74,3 +96,7 @@ RESTORE_CONFIRM=sim /usr/local/bin/restore-parental-control.sh /opt/backups/pare
 ## Rollback
 
 Mantenha a tag anterior da imagem. O Swarm faz rollback automático se a atualização falhar; manualmente use `docker service rollback nextdns-parental_app`. Migrações são aditivas e versionadas em `migrations/`.
+
+## Licenciamento e uso
+
+Este repositório contém a aplicação de controle da rede particular. Ele não inclui chaves NextDNS, senhas, tokens Supabase, dados de logs ou exportações do banco.

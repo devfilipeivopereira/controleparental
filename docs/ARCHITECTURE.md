@@ -1,0 +1,86 @@
+# Arquitetura
+
+## Objetivo
+
+O sistema transforma regras de horário e cotas estimadas em estados ativos ou inativos nos alvos de parental control e denylist do NextDNS. O painel controla somente os alvos cadastrados por ele; as demais configurações do perfil NextDNS permanecem intactas.
+
+O NextDNS não informa a duração real de uma sessão. Por isso, horários são determinísticos, enquanto cotas são calculadas por atividade DNS: cada consulta permitida abre uma janela de cinco minutos e minutos sobrepostos contam uma única vez.
+
+## Componentes
+
+```mermaid
+flowchart LR
+    Browser[Navegador do responsável] -->|HTTPS| Traefik
+    Traefik -->|porta interna 3000| App[Node.js + Express + React]
+    App -->|Auth REST| SupabaseAuth[Supabase Auth]
+    App -->|schema parental_control| Postgres[(PostgreSQL 15)]
+    App -->|X-Api-Key| NextDNS[API NextDNS]
+    NextDNS -->|logs paginados + SSE| Worker[Coletor de logs]
+    Worker --> Postgres
+    Reconciler[Reconciliador de políticas] --> Postgres
+    Reconciler --> NextDNS
+```
+
+O backend e o frontend são entregues em um único container. O Express serve os arquivos compilados do React e expõe a API. Dois processos lógicos em segundo plano compartilham a mesma instância:
+
+- coletor: faz backfill desde o checkpoint menos cinco minutos, percorre cursores e mantém o stream SSE;
+- reconciliador: reavalia as regras a cada minuto e verifica divergências no NextDNS a cada 15 minutos.
+
+## Organização do código
+
+| Diretório | Responsabilidade |
+| --- | --- |
+| `src/domain` | Horários, fuso, cotas, precedência, correspondência de domínios e validação |
+| `src/db` | Migrações e repositórios PostgreSQL |
+| `src/integrations` | NextDNS, Supabase Auth e catálogo oficial de serviços |
+| `src/worker` | Coleta de logs e reconciliação de políticas |
+| `src/http` | API Express, autenticação, CSRF e entrega do frontend |
+| `web` | Interface React/Vite |
+| `migrations` | Evolução versionada do schema `parental_control` |
+| `deploy` | Stack Swarm, bootstrap, backup e restauração |
+
+## Modelo de dados
+
+As tabelas principais são:
+
+- `rules`: configuração geral da regra;
+- `targets`: serviços, categorias ou domínios e metadados do último estado aplicado;
+- `day_policies` e `schedule_windows`: cotas e janelas semanais;
+- `overrides`: exceção temporária atual, no máximo uma por regra;
+- `matched_events`: eventos DNS detalhados correspondentes aos alvos controlados;
+- `usage_minutes`: minutos estimados, deduplicados por regra, data local e minuto;
+- `sync_state`: checkpoint, saúde e início da degradação dos logs;
+- `audit_events`: trilha administrativa;
+- `catalog_snapshot`: último catálogo oficial validado.
+
+Um índice único em `(kind, external_id)` impede que um alvo pertença a mais de uma regra.
+
+## Decisão de acesso
+
+A precedência é fixa:
+
+1. regra desativada libera o alvo;
+2. bloqueio temporário;
+3. liberação temporária;
+4. falha dos logs além da tolerância de 30 minutos, apenas para regras com cota;
+5. horário;
+6. cota;
+7. liberado.
+
+Quando agenda e cota estão ativas, ambas precisam permitir o acesso. Categorias amplas aceitam agenda, mas não cota porque não há correspondência de domínio confiável o bastante para estimar consumo permitido.
+
+Janelas noturnas são divididas internamente em dois trechos. Todo cálculo diário usa `America/Sao_Paulo`; o saldo reinicia à meia-noite local.
+
+## Aplicação no NextDNS
+
+- serviços: `/parentalControl/services`;
+- categorias: `/parentalControl/categories`;
+- domínios: `/denylist`.
+
+O adaptador usa endpoints filhos e nunca substitui arrays completos. Uma escrita ocorre somente em transição, erro anterior ou verificação periódica de divergência. Entradas de domínio criadas pelo painel são removidas ao desativar/excluir a regra; entradas já existentes são apenas deixadas inativas.
+
+Respostas HTTP 200 com `{errors:[...]}` são tratadas como falha. Somente HTTP 429 e 5xx são repetidos com backoff. A integração permanece isolada porque a API NextDNS é beta.
+
+## Catálogo de serviços
+
+O catálogo é atualizado semanalmente a partir do repositório oficial [`nextdns/services`](https://github.com/nextdns/services). Um snapshot só substitui o anterior quando é válido e não vazio. Em caso de falha, o sistema usa o último snapshot PostgreSQL ou o conjunto mínimo embutido na aplicação.
