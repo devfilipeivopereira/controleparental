@@ -1,5 +1,3 @@
-CREATE SCHEMA IF NOT EXISTS parental_control;
-
 CREATE TABLE parental_control.rules (
   id uuid PRIMARY KEY,
   name text NOT NULL,

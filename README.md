@@ -44,7 +44,7 @@ Variáveis e secrets necessários estão documentados em `.env.example` e `deplo
 5. Exporte `ADMIN_USER_ID`, `NEXTDNS_PROFILE_ID` e `APP_IMAGE`; construa a imagem e implante:
 
    ```sh
-   docker build -t nextdns-parental-control:0.1.1 .
+   docker build -t nextdns-parental-control:0.1.2 .
    docker stack deploy -c deploy/stack.yml nextdns-parental
    ```
 
