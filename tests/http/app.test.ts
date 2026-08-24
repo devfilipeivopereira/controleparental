@@ -128,4 +128,21 @@ describe("HTTP app security and API", () => {
       .send({ email: "admin@example.com", password: "very-secret" })
       .expect(429);
   });
+
+  test("creates and replaces a temporary override through the protected endpoint", async () => {
+    const app = makeApp();
+    const rule = await new RuleRepository(pool).create(baseRule, adminId);
+    const cookie = "pc_access=access-token; pc_csrf=csrf-token";
+    await request(app)
+      .post(`/api/rules/${rule.id}/override`)
+      .set("Cookie", cookie)
+      .set("x-csrf-token", "csrf-token")
+      .send({ mode: "block", expiresAt: new Date(Date.now() + 30 * 60_000).toISOString() })
+      .expect(204);
+    const response = await request(app)
+      .get(`/api/rules/${rule.id}`)
+      .set("Cookie", "pc_access=access-token")
+      .expect(200);
+    expect(response.body.rule.override.mode).toBe("block");
+  });
 });

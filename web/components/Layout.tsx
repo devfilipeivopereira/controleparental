@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { api } from "../api";
 
@@ -8,10 +9,17 @@ const links: Array<[string, string]> = [
 
 export function Layout() {
   const navigate = useNavigate();
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    void api("/api/auth/me")
+      .then(() => setReady(true))
+      .catch(() => navigate("/login", { replace: true }));
+  }, [navigate]);
   async function logout() {
     await api("/api/auth/logout", { method: "POST" });
     navigate("/login");
   }
+  if (!ready) return <div className="app-loading">Verificando acesso…</div>;
   return (
     <div className="shell">
       <aside className="sidebar">

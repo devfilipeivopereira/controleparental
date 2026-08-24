@@ -7,4 +7,5 @@ coverage/
 *.log
 .vite/
 .codex-tmp/
-
+.playwright-cli/
+output/
