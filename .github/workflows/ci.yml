@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:e2e
+      - name: Build image
+        run: docker build -t nextdns-parental-control:ci .
+      - name: Smoke image
+        run: >-
+          docker run --rm --read-only --user 1000:1000
+          nextdns-parental-control:ci
+          node -e "Promise.all([import('./dist/server/http/app.js'),import('./dist/server/integrations/nextdns-client.js')]).then(()=>console.log('image-smoke-ok'))"

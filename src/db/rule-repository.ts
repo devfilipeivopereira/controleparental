@@ -163,10 +163,28 @@ export class RuleRepository {
          WHERE id = $1`,
         [id, rule.name, rule.enabled, rule.scheduleEnabled, rule.quotaEnabled],
       );
-      await client.query("DELETE FROM parental_control.targets WHERE rule_id = $1", [id]);
       await client.query("DELETE FROM parental_control.day_policies WHERE rule_id = $1", [id]);
       await client.query("DELETE FROM parental_control.schedule_windows WHERE rule_id = $1", [id]);
-      await this.insertChildren(client, id, rule);
+      const existingTargets = await client.query<{
+        id: string;
+        kind: RuleTargetRecord["kind"];
+        external_id: string;
+      }>("SELECT id, kind, external_id FROM parental_control.targets WHERE rule_id = $1", [id]);
+      const requestedKeys = new Set(rule.targets.map((target) => `${target.kind}:${target.id}`));
+      for (const target of existingTargets.rows) {
+        if (!requestedKeys.has(`${target.kind}:${target.external_id}`)) {
+          await client.query("DELETE FROM parental_control.targets WHERE id = $1", [target.id]);
+        }
+      }
+      const existingKeys = new Set(
+        existingTargets.rows.map((target) => `${target.kind}:${target.external_id}`),
+      );
+      await this.insertTargets(
+        client,
+        id,
+        rule.targets.filter((target) => !existingKeys.has(`${target.kind}:${target.id}`)),
+      );
+      await this.insertPolicies(client, id, rule);
       await this.audit(client, userId, "rule.updated", "rule", id, { name: rule.name });
       await client.query("COMMIT");
     } catch (error) {
@@ -204,37 +222,72 @@ export class RuleRepository {
     active: boolean,
     createdByPanel: boolean,
     error: string | null = null,
+    clearOwnership = false,
   ): Promise<void> {
     await this.pool.query(
       `UPDATE parental_control.targets SET
          last_applied_active = $2,
-         created_by_panel = created_by_panel OR $3,
+         created_by_panel = CASE WHEN $5 THEN false ELSE created_by_panel OR $3 END,
          last_applied_at = now(),
          last_error = $4
        WHERE id = $1`,
-      [targetId, active, createdByPanel, error],
+      [targetId, active, createdByPanel, error, clearOwnership],
     );
   }
 
   async setOverride(ruleId: string, input: OverrideInput): Promise<void> {
-    await this.pool.query(
-      `INSERT INTO parental_control.overrides (rule_id, mode, expires_at, created_by)
-       VALUES ($1, $2, $3, $4)
-       ON CONFLICT (rule_id) DO UPDATE SET
-         mode = EXCLUDED.mode,
-         expires_at = EXCLUDED.expires_at,
-         created_by = EXCLUDED.created_by,
-         created_at = now()`,
-      [ruleId, input.mode, input.expiresAt, input.createdBy],
-    );
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        `INSERT INTO parental_control.overrides (rule_id, mode, expires_at, created_by)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (rule_id) DO UPDATE SET
+           mode = EXCLUDED.mode,
+           expires_at = EXCLUDED.expires_at,
+           created_by = EXCLUDED.created_by,
+           created_at = now()`,
+        [ruleId, input.mode, input.expiresAt, input.createdBy],
+      );
+      await this.audit(client, input.createdBy, "override.set", "rule", ruleId, {
+        mode: input.mode,
+        expiresAt: input.expiresAt.toISOString(),
+      });
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
-  async clearOverride(ruleId: string): Promise<void> {
-    await this.pool.query("DELETE FROM parental_control.overrides WHERE rule_id = $1", [ruleId]);
+  async clearOverride(ruleId: string, userId: string | null = null): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("DELETE FROM parental_control.overrides WHERE rule_id = $1", [ruleId]);
+      await this.audit(client, userId, "override.cleared", "rule", ruleId, {});
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   private async insertChildren(client: PoolClient, ruleId: string, rule: RuleInput): Promise<void> {
-    for (const target of rule.targets) {
+    await this.insertTargets(client, ruleId, rule.targets);
+    await this.insertPolicies(client, ruleId, rule);
+  }
+
+  private async insertTargets(
+    client: PoolClient,
+    ruleId: string,
+    targets: RuleInput["targets"],
+  ): Promise<void> {
+    for (const target of targets) {
       await client.query(
         `INSERT INTO parental_control.targets
           (id, rule_id, kind, external_id, display_name)
@@ -242,6 +295,9 @@ export class RuleRepository {
         [randomUUID(), ruleId, target.kind, target.id, target.id],
       );
     }
+  }
+
+  private async insertPolicies(client: PoolClient, ruleId: string, rule: RuleInput): Promise<void> {
     for (const day of rule.days) {
       await client.query(
         `INSERT INTO parental_control.day_policies (rule_id, weekday, quota_minutes)

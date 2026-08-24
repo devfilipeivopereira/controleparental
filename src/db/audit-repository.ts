@@ -11,6 +11,27 @@ export interface AuditQuery {
 export class AuditRepository {
   constructor(private readonly pool: Pool) {}
 
+  async record(input: {
+    userId: string | null;
+    action: string;
+    entityType: string;
+    entityId?: string | null;
+    details?: Record<string, unknown>;
+  }): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO parental_control.audit_events
+        (user_id, action, entity_type, entity_id, details)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [
+        input.userId,
+        input.action,
+        input.entityType,
+        input.entityId ?? null,
+        JSON.stringify(input.details ?? {}),
+      ],
+    );
+  }
+
   async list(query: AuditQuery): Promise<{ items: unknown[]; total: number }> {
     const filters: string[] = [];
     const values: unknown[] = [];

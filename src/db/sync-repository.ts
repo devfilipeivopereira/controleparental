@@ -8,6 +8,7 @@ export interface SyncState {
   lastSuccessAt: Date | null;
   state: SyncHealth;
   lastError: string | null;
+  degradedSince: Date | null;
   updatedAt: Date;
 }
 
@@ -21,6 +22,7 @@ export class SyncRepository {
       last_success_at: Date | null;
       state: SyncHealth;
       last_error: string | null;
+      degraded_since: Date | null;
       updated_at: Date;
     }>("SELECT * FROM parental_control.sync_state WHERE singleton = true");
     const row = result.rows[0];
@@ -31,6 +33,7 @@ export class SyncRepository {
       lastSuccessAt: row.last_success_at,
       state: row.state,
       lastError: row.last_error,
+      degradedSince: row.degraded_since,
       updatedAt: row.updated_at,
     };
   }
@@ -45,6 +48,7 @@ export class SyncRepository {
         last_event_at = COALESCE($2, last_event_at),
         last_success_at = now(),
         state = 'healthy',
+        degraded_since = NULL,
         last_error = NULL,
         updated_at = now()
        WHERE singleton = true`,
@@ -55,7 +59,10 @@ export class SyncRepository {
   async markDegraded(error: unknown): Promise<void> {
     await this.pool.query(
       `UPDATE parental_control.sync_state SET
-        state = 'degraded', last_error = $1, updated_at = now()
+        state = 'degraded',
+        degraded_since = COALESCE(degraded_since, now()),
+        last_error = $1,
+        updated_at = now()
        WHERE singleton = true`,
       [error instanceof Error ? error.message.slice(0, 1000) : String(error).slice(0, 1000)],
     );

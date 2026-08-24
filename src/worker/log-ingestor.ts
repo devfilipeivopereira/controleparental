@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { RuleRepository } from "../db/rule-repository.js";
+import type { RuleRecord, RuleRepository } from "../db/rule-repository.js";
 import type { SyncRepository } from "../db/sync-repository.js";
 import type { UsageRepository } from "../db/usage-repository.js";
 import { matchControlledTargets } from "../domain/log-matcher.js";
@@ -21,6 +21,12 @@ interface LogIngestorOptions {
 }
 
 export class NextDnsLogIngestor {
+  private matcherCache: {
+    expiresAt: number;
+    rules: RuleRecord[];
+    serviceDomains: Map<string, string[]>;
+  } | null = null;
+
   constructor(private readonly options: LogIngestorOptions) {}
 
   async backfill(now = new Date()): Promise<void> {
@@ -83,13 +89,10 @@ export class NextDnsLogIngestor {
   private async processEvent(event: NextDnsLogEvent): Promise<void> {
     const eventAt = new Date(event.timestamp);
     if (Number.isNaN(eventAt.getTime())) return;
-    const [rules, serviceDomains] = await Promise.all([
-      this.options.ruleRepository.list(),
-      this.options.getServiceDomains(),
-    ]);
+    const { rules, serviceDomains } = await this.getMatcherContext();
     let matches;
     try {
-      matches = matchControlledTargets(event.domain, rules, serviceDomains);
+      matches = matchControlledTargets(event.domain, rules, serviceDomains, event.reasons ?? []);
     } catch {
       return;
     }
@@ -119,5 +122,19 @@ export class NextDnsLogIngestor {
         activityWindowMinutes: match.activityWindowMinutes,
       });
     }
+  }
+
+  private async getMatcherContext(): Promise<{
+    rules: RuleRecord[];
+    serviceDomains: Map<string, string[]>;
+  }> {
+    const now = Date.now();
+    if (this.matcherCache && this.matcherCache.expiresAt > now) return this.matcherCache;
+    const [rules, serviceDomains] = await Promise.all([
+      this.options.ruleRepository.list(),
+      this.options.getServiceDomains(),
+    ]);
+    this.matcherCache = { rules, serviceDomains, expiresAt: now + 10_000 };
+    return this.matcherCache;
   }
 }

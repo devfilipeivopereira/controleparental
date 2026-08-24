@@ -98,6 +98,37 @@ describe("NextDnsClient", () => {
     expect(attempts).toBe(3);
   });
 
+  test("does not retry malformed successful responses", async () => {
+    let attempts = 0;
+    const baseUrl = await fakeApi((_request, response) => {
+      attempts += 1;
+      response.setHeader("content-type", "application/json");
+      response.end("not-json");
+    });
+    const client = new NextDnsClient({
+      apiKey: "secret",
+      profileId: "abc123",
+      baseUrl,
+      retryDelayMs: 0,
+    });
+
+    await expect(client.getProfile()).rejects.toThrow();
+    expect(attempts).toBe(1);
+  });
+
+  test("treats deletion of an already absent managed domain as success", async () => {
+    const baseUrl = await fakeApi((request, response) => {
+      expect(request.method).toBe("DELETE");
+      expect(request.url).toBe("/profiles/abc123/denylist/example.com");
+      response.statusCode = 404;
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ errors: [{ code: "notFound" }] }));
+    });
+    const client = new NextDnsClient({ apiKey: "secret", profileId: "abc123", baseUrl });
+
+    await expect(client.removeCreatedDomain("example.com")).resolves.toBeUndefined();
+  });
+
   test("loads a paginated logs page and exposes the stream checkpoint", async () => {
     const baseUrl = await fakeApi((request, response) => {
       expect(request.url).toContain("/profiles/abc123/logs?");

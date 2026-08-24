@@ -11,14 +11,18 @@ Painel privado para agenda exata e cota diária estimada por atividade DNS. A ap
 
 ## Desenvolvimento
 
-Requer Node.js 22+; a imagem de produção usa Node.js 24.
+Requer Node.js 24+; a imagem de produção usa Node.js 24.
 
 ```sh
 npm ci
 npm test
 npm run typecheck
 npm run build
+npx playwright install chromium
+npm run test:e2e
 ```
+
+O workflow `.github/workflows/ci.yml` executa typecheck, testes unitários/de integração, build completo, E2E em Chromium, build da imagem e smoke test do runtime.
 
 Variáveis e secrets necessários estão documentados em `.env.example` e `deploy/stack.yml`. Nunca armazene valores reais no repositório.
 
@@ -44,7 +48,7 @@ Variáveis e secrets necessários estão documentados em `.env.example` e `deplo
 5. Exporte `ADMIN_USER_ID`, `NEXTDNS_PROFILE_ID` e `APP_IMAGE`; construa a imagem e implante:
 
    ```sh
-   docker build -t nextdns-parental-control:0.1.2 .
+   docker build -t nextdns-parental-control:0.1.3 .
    docker stack deploy -c deploy/stack.yml nextdns-parental
    ```
 

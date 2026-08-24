@@ -1,6 +1,6 @@
 import { newDb } from "pg-mem";
 import type { Pool } from "pg";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../../src/db/migrations.js";
 import { RuleRepository } from "../../src/db/rule-repository.js";
 import { SyncRepository } from "../../src/db/sync-repository.js";
@@ -58,12 +58,13 @@ describe("NextDnsLogIngestor", () => {
         };
       },
     };
+    const getServiceDomains = vi.fn(async () => new Map([["youtube", ["youtube.com"]]]));
     const ingestor = new NextDnsLogIngestor({
       source,
       ruleRepository: rules,
       usageRepository: usage,
       syncRepository: sync,
-      getServiceDomains: async () => new Map([["youtube", ["youtube.com"]]]),
+      getServiceDomains,
       timezone: "America/Sao_Paulo",
     });
 
@@ -73,5 +74,6 @@ describe("NextDnsLogIngestor", () => {
     expect(await usage.countUsageMinutes(rule.id, "2026-08-24")).toBe(8);
     expect((await sync.get()).lastEventId).toBe("stream-42");
     expect((await sync.get()).state).toBe("healthy");
+    expect(getServiceDomains).toHaveBeenCalledTimes(1);
   });
 });

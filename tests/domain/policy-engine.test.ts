@@ -17,7 +17,7 @@ describe("policy engine", () => {
       now: mondayEvening,
       timezone: "America/Sao_Paulo",
       usedMinutes: 60,
-      logsLastSuccessAt: mondayEvening,
+      logsUnavailableSince: null,
       logFailureGraceMinutes: 30,
       override: { mode: "block", expiresAt: new Date("2026-08-24T22:30:00Z") },
     });
@@ -30,7 +30,7 @@ describe("policy engine", () => {
       now: mondayEvening,
       timezone: "America/Sao_Paulo",
       usedMinutes: 60,
-      logsLastSuccessAt: mondayEvening,
+      logsUnavailableSince: null,
       logFailureGraceMinutes: 30,
       override: { mode: "allow", expiresAt: new Date("2026-08-24T22:30:00Z") },
     });
@@ -43,7 +43,7 @@ describe("policy engine", () => {
       now: mondayEvening,
       timezone: "America/Sao_Paulo",
       usedMinutes: 10,
-      logsLastSuccessAt: new Date("2026-08-24T20:59:00Z"),
+      logsUnavailableSince: new Date("2026-08-24T20:59:00Z"),
       logFailureGraceMinutes: 30,
       override: null,
     });
@@ -56,7 +56,7 @@ describe("policy engine", () => {
       now: new Date("2026-08-24T20:30:00Z"),
       timezone: "America/Sao_Paulo",
       usedMinutes: 10,
-      logsLastSuccessAt: new Date("2026-08-24T20:30:00Z"),
+      logsUnavailableSince: null,
       logFailureGraceMinutes: 30,
       override: null,
     });
@@ -69,7 +69,20 @@ describe("policy engine", () => {
       now: mondayEvening,
       timezone: "America/Sao_Paulo",
       usedMinutes: 59,
-      logsLastSuccessAt: mondayEvening,
+      logsUnavailableSince: null,
+      logFailureGraceMinutes: 30,
+      override: null,
+    });
+    expect(result).toEqual({ blocked: false, reason: "allowed" });
+  });
+
+  test("keeps quota rules available during the log failure grace period", () => {
+    const result = evaluatePolicy({
+      rule: baseRule,
+      now: mondayEvening,
+      timezone: "America/Sao_Paulo",
+      usedMinutes: 10,
+      logsUnavailableSince: new Date("2026-08-24T21:10:00Z"),
       logFailureGraceMinutes: 30,
       override: null,
     });

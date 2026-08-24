@@ -31,7 +31,14 @@ describe("controlled log matcher", () => {
     ]);
   });
 
-  test("does not match categories or lookalike domains", () => {
+  test("matches a blocked category reason without matching lookalike domains", () => {
     expect(matchControlledTargets("notyoutube.com", rules, new Map([["youtube", ["youtube.com"]]]))).toEqual([]);
+    expect(
+      matchControlledTargets("game.example", rules, new Map(), [
+        { id: "category:video-streaming", name: "Video Streaming" },
+      ]),
+    ).toEqual([
+      expect.objectContaining({ ruleId: "rule-youtube", targetId: "target-category" }),
+    ]);
   });
 });

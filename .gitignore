@@ -10,3 +10,5 @@ coverage/
 .codex-tmp/
 .playwright-cli/
 output/
+playwright-report/
+test-results/

@@ -37,6 +37,8 @@ export interface RuleStatus {
 }
 
 export class PolicyReconciler {
+  private static readonly DRIFT_CHECK_INTERVAL_MS = 15 * 60_000;
+
   constructor(private readonly options: PolicyReconcilerOptions) {}
 
   async reconcile(now = new Date()): Promise<RuleStatus[]> {
@@ -45,6 +47,8 @@ export class PolicyReconciler {
       this.options.syncRepository.get(),
     ]);
     const local = getLocalTimeParts(now, this.options.timezone);
+    const logsUnavailableSince =
+      sync.state === "degraded" ? (sync.degradedSince ?? sync.updatedAt) : null;
     const statuses: RuleStatus[] = [];
 
     for (const rule of rules) {
@@ -68,13 +72,47 @@ export class PolicyReconciler {
         now,
         timezone: this.options.timezone,
         usedMinutes,
-        logsLastSuccessAt: sync.lastSuccessAt,
+        logsUnavailableSince,
         logFailureGraceMinutes: this.options.logFailureGraceMinutes,
         override: rule.override,
       });
 
       let appliedState: RuleStatus["appliedState"] = decision.blocked ? "blocked" : "allowed";
       for (const target of rule.targets) {
+        if (
+          !rule.enabled &&
+          target.kind === "domain" &&
+          target.createdByPanel &&
+          this.options.nextDns.removeCreatedDomain
+        ) {
+          try {
+            await this.options.nextDns.removeCreatedDomain(target.id);
+            await this.options.ruleRepository.markTargetApplied(
+              target.recordId,
+              false,
+              false,
+              null,
+              true,
+            );
+          } catch (error) {
+            appliedState = "error";
+            await this.options.ruleRepository.markTargetApplied(
+              target.recordId,
+              target.lastAppliedActive ?? false,
+              false,
+              error instanceof Error ? error.message : String(error),
+            );
+          }
+          continue;
+        }
+
+        const lastAppliedAt = target.lastAppliedAt?.getTime() ?? null;
+        const checkedRecently =
+          lastAppliedAt !== null &&
+          Math.max(0, now.getTime() - lastAppliedAt) < PolicyReconciler.DRIFT_CHECK_INTERVAL_MS;
+        const alreadyApplied = target.lastAppliedActive === decision.blocked;
+        if (alreadyApplied && checkedRecently && !target.lastError) continue;
+
         try {
           const managedTarget = { kind: target.kind, id: target.id };
           const result = this.options.nextDns.setTargetStateDetailed
@@ -107,7 +145,14 @@ export class PolicyReconciler {
         reason: decision.reason,
         usedMinutes,
         limitMinutes: rule.quotaEnabled ? (day?.quotaMinutes ?? null) : null,
-        nextTransitionAt: this.nextTransition(rule, windows, decision.blocked, usedMinutes, sync.lastSuccessAt, now),
+        nextTransitionAt: this.nextTransition(
+          rule,
+          windows,
+          decision.blocked,
+          usedMinutes,
+          logsUnavailableSince,
+          now,
+        ),
         appliedState,
         syncHealth: sync.state,
       });
@@ -120,11 +165,17 @@ export class PolicyReconciler {
     windows: Array<{ weekday: number; startMinute: number; endMinute: number }>,
     currentlyBlocked: boolean,
     usedMinutes: number,
-    logsLastSuccessAt: Date | null,
+    logsUnavailableSince: Date | null,
     now: Date,
   ): Date | null {
     const candidates: Date[] = [];
     if (rule.override && rule.override.expiresAt > now) candidates.push(rule.override.expiresAt);
+    if (logsUnavailableSince) {
+      const graceEnd = new Date(
+        logsUnavailableSince.getTime() + this.options.logFailureGraceMinutes * 60_000,
+      );
+      if (graceEnd > now) candidates.push(graceEnd);
+    }
     const currentLocal = getLocalTimeParts(now, this.options.timezone);
     const [year, month, day] = currentLocal.localDate.split("-").map(Number) as [number, number, number];
     for (let offset = 0; offset <= 8; offset += 1) {
@@ -159,7 +210,7 @@ export class PolicyReconciler {
         now: new Date(candidate.getTime() + 1_000),
         timezone: this.options.timezone,
         usedMinutes: quotaUsed,
-        logsLastSuccessAt: logsLastSuccessAt ? new Date(candidate) : null,
+        logsUnavailableSince,
         logFailureGraceMinutes: this.options.logFailureGraceMinutes,
         override: rule.override,
       });

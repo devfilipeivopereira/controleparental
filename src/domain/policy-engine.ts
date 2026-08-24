@@ -28,7 +28,7 @@ export interface PolicyEvaluationInput {
   now: Date;
   timezone: string;
   usedMinutes: number;
-  logsLastSuccessAt: Date | null;
+  logsUnavailableSince: Date | null;
   logFailureGraceMinutes: number;
   override: PolicyOverride | null;
 }
@@ -55,9 +55,11 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyDecision {
   }
 
   if (input.rule.quotaEnabled) {
-    const lastSuccess = input.logsLastSuccessAt?.getTime() ?? Number.NEGATIVE_INFINITY;
     const graceMilliseconds = input.logFailureGraceMinutes * 60_000;
-    if (input.now.getTime() - lastSuccess > graceMilliseconds) {
+    if (
+      input.logsUnavailableSince &&
+      input.now.getTime() - input.logsUnavailableSince.getTime() > graceMilliseconds
+    ) {
       return { blocked: true, reason: "logs_degraded" };
     }
   }

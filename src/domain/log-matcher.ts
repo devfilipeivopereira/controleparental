@@ -21,6 +21,7 @@ export function matchControlledTargets(
   candidateDomain: string,
   rules: MatchableRule[],
   serviceDomains: Map<string, string[]>,
+  reasons: Array<{ id: string; name: string }> = [],
 ): ControlledTargetMatch[] {
   const candidate = normalizeDomain(candidateDomain);
   const matches: ControlledTargetMatch[] = [];
@@ -28,6 +29,17 @@ export function matchControlledTargets(
   for (const rule of rules) {
     if (!rule.enabled) continue;
     for (const target of rule.targets) {
+      if (
+        target.kind === "category" &&
+        reasons.some((reason) => reason.id === target.id || reason.id === `category:${target.id}`)
+      ) {
+        matches.push({
+          ruleId: rule.id,
+          targetId: target.recordId,
+          activityWindowMinutes: rule.activityWindowMinutes,
+        });
+        continue;
+      }
       const domains =
         target.kind === "domain"
           ? [target.id]

@@ -32,7 +32,10 @@ beforeEach(async () => {
   await runMigrations(pool);
 });
 
-function makeApp() {
+function makeApp(
+  releaseTargets = vi.fn().mockResolvedValue(undefined),
+  getUser = vi.fn().mockResolvedValue({ id: adminId, email: "admin@example.com" }),
+) {
   const rules = new RuleRepository(pool);
   const usage = new UsageRepository(pool);
   const sync = new SyncRepository(pool);
@@ -55,7 +58,7 @@ function makeApp() {
         email: "admin@example.com",
       }),
       logout: vi.fn().mockResolvedValue(undefined),
-      getUser: vi.fn().mockResolvedValue({ id: adminId, email: "admin@example.com" }),
+      getUser,
     },
     rules,
     usage,
@@ -63,7 +66,7 @@ function makeApp() {
     catalog: { getCatalog: vi.fn().mockResolvedValue({ services: [], categories: [] }) },
     reconciler: {
       reconcile: vi.fn().mockResolvedValue([]),
-      releaseTargets: vi.fn().mockResolvedValue(undefined),
+      releaseTargets,
     },
     nextDns: { getProfile: vi.fn().mockResolvedValue({ id: "profile" }) },
     syncNow: vi.fn().mockResolvedValue(undefined),
@@ -112,6 +115,27 @@ describe("HTTP app security and API", () => {
     expect(response.body.user.id).toBe(adminId);
   });
 
+  test("keeps the refresh session when only the access token has expired", async () => {
+    const app = makeApp(
+      undefined,
+      vi.fn().mockRejectedValue(new Error("access token expired")),
+    );
+    const expired = await request(app)
+      .get("/api/auth/me")
+      .set("Cookie", "pc_access=expired; pc_refresh=refresh-token; pc_csrf=csrf-token")
+      .expect(401);
+    const cleared = (expired.headers["set-cookie"] as unknown as string[]).join("\n");
+    expect(cleared).toContain("pc_access=");
+    expect(cleared).not.toContain("pc_refresh=");
+    expect(cleared).not.toContain("pc_csrf=");
+
+    await request(app)
+      .post("/api/auth/refresh")
+      .set("Cookie", "pc_refresh=refresh-token; pc_csrf=csrf-token")
+      .set("x-csrf-token", "csrf-token")
+      .expect(200);
+  });
+
   test("rate limits repeated login attempts and validates request bodies", async () => {
     const app = makeApp();
     await request(app).post("/api/auth/login").send({ email: "not-an-email", password: "short" }).expect(400);
@@ -144,5 +168,39 @@ describe("HTTP app security and API", () => {
       .set("Cookie", "pc_access=access-token")
       .expect(200);
     expect(response.body.rule.override.mode).toBe("block");
+  });
+
+  test("reports log prerequisites without exposing profile credentials", async () => {
+    const response = await request(makeApp())
+      .post("/api/integration/test")
+      .set("Cookie", "pc_access=access-token; pc_csrf=csrf-token")
+      .set("x-csrf-token", "csrf-token")
+      .expect(200);
+
+    expect(response.body).toEqual({
+      ok: true,
+      logs: { enabled: false, domainsVisible: false, ready: false },
+    });
+    expect(JSON.stringify(response.body)).not.toMatch(/profile|key|secret|credential/i);
+  });
+
+  test("releases a removed target while updating a rule", async () => {
+    const releaseTargets = vi.fn().mockResolvedValue(undefined);
+    const app = makeApp(releaseTargets);
+    const repository = new RuleRepository(pool);
+    const rule = await repository.create(baseRule, adminId);
+    const cookie = "pc_access=access-token; pc_csrf=csrf-token";
+    await request(app)
+      .put(`/api/rules/${rule.id}`)
+      .set("Cookie", cookie)
+      .set("x-csrf-token", "csrf-token")
+      .send({ ...baseRule, targets: [{ kind: "domain", id: "videos.example.com" }] })
+      .expect(200);
+
+    const loaded = await repository.getById(rule.id);
+    expect(loaded?.targets).toEqual([expect.objectContaining({ id: "videos.example.com" })]);
+    expect(releaseTargets).toHaveBeenCalledWith([
+      expect.objectContaining({ kind: "service", id: "youtube" }),
+    ]);
   });
 });

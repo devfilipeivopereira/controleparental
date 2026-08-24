@@ -68,6 +68,10 @@ describe("RuleRepository", () => {
     expect((await repository.getById(created.id))?.override).toEqual(
       expect.objectContaining({ mode: "block", expiresAt: new Date("2026-08-24T21:00:00Z") }),
     );
+    const audit = await pool.query<{ count: string }>(
+      "SELECT count(*)::text AS count FROM parental_control.audit_events WHERE action = 'override.set'",
+    );
+    expect(Number(audit.rows[0]?.count)).toBe(2);
   });
 
   test("updates a rule and replaces its policies and targets transactionally", async () => {
@@ -89,6 +93,25 @@ describe("RuleRepository", () => {
         name: "Vídeos",
         quotaEnabled: false,
         targets: [expect.objectContaining({ kind: "domain", id: "videos.example.com" })],
+      }),
+    );
+  });
+
+  test("preserves synchronization metadata for targets kept during an update", async () => {
+    const created = await repository.create(ruleInput, "11111111-1111-4111-8111-111111111111");
+    await repository.markTargetApplied(created.targets[0]!.recordId, true, true);
+
+    const updated = await repository.update(
+      created.id,
+      { ...ruleInput, name: "YouTube atualizado" },
+      "11111111-1111-4111-8111-111111111111",
+    );
+
+    expect(updated.targets[0]).toEqual(
+      expect.objectContaining({
+        recordId: created.targets[0]!.recordId,
+        createdByPanel: true,
+        lastAppliedActive: true,
       }),
     );
   });

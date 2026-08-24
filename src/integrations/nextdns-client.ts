@@ -164,7 +164,12 @@ export class NextDnsClient {
 
   async removeCreatedDomain(domain: string): Promise<void> {
     const endpoint = this.targetEndpoint("domain");
-    await this.request(`${endpoint}/${encodeURIComponent(domain)}`, { method: "DELETE" });
+    try {
+      await this.request(`${endpoint}/${encodeURIComponent(domain)}`, { method: "DELETE" });
+    } catch (error) {
+      if (error instanceof NextDnsApiError && error.status === 404) return;
+      throw error;
+    }
   }
 
   private targetEndpoint(kind: ManagedTargetKind): string {
@@ -180,47 +185,37 @@ export class NextDnsClient {
     path: string,
     init: RequestInit = {},
   ): Promise<{ data: T; meta?: Record<string, unknown> }> {
-    let lastError: unknown;
     for (let attempt = 1; attempt <= 3; attempt += 1) {
-      try {
-        const response = await fetch(`${this.baseUrl}${path}`, {
-          ...init,
-          headers: {
-            Accept: "application/json",
-            "Content-Type": "application/json",
-            "X-Api-Key": this.options.apiKey,
-            ...init.headers,
-          },
-          signal: init.signal ?? AbortSignal.timeout(15_000),
-        });
-        const text = await response.text();
-        const envelope = text ? (JSON.parse(text) as ApiEnvelope<T>) : {};
-
-        if ((response.status === 429 || response.status >= 500) && attempt < 3) {
-          await this.delay(attempt);
-          continue;
-        }
-        if (!response.ok || envelope.errors?.length) {
-          const detail = envelope.errors?.map((error) => error.detail ?? error.code).join("; ");
-          throw new NextDnsApiError(
-            detail || `NextDNS respondeu HTTP ${response.status}`,
-            response.status,
-            envelope.errors,
-          );
-        }
-        return {
-          data: envelope.data as T,
-          ...(envelope.meta ? { meta: envelope.meta } : {}),
-        };
-      } catch (error) {
-        lastError = error;
-        if (error instanceof NextDnsApiError || attempt === 3) {
-          throw error;
-        }
+      const response = await fetch(`${this.baseUrl}${path}`, {
+        ...init,
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+          "X-Api-Key": this.options.apiKey,
+          ...init.headers,
+        },
+        signal: init.signal ?? AbortSignal.timeout(15_000),
+      });
+      const text = await response.text();
+      if ((response.status === 429 || response.status >= 500) && attempt < 3) {
         await this.delay(attempt);
+        continue;
       }
+      const envelope = text ? (JSON.parse(text) as ApiEnvelope<T>) : {};
+      if (!response.ok || envelope.errors?.length) {
+        const detail = envelope.errors?.map((error) => error.detail ?? error.code).join("; ");
+        throw new NextDnsApiError(
+          detail || `NextDNS respondeu HTTP ${response.status}`,
+          response.status,
+          envelope.errors,
+        );
+      }
+      return {
+        data: envelope.data as T,
+        ...(envelope.meta ? { meta: envelope.meta } : {}),
+      };
     }
-    throw lastError;
+    throw new NextDnsApiError("NextDNS indisponível após novas tentativas", 503);
   }
 
   private async delay(attempt: number): Promise<void> {

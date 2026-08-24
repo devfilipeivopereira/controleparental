@@ -14,6 +14,7 @@ import type { SyncRepository } from "../db/sync-repository.js";
 import type { UsageRepository } from "../db/usage-repository.js";
 import type { AuthSession } from "../integrations/supabase-auth.js";
 import type { PolicyReconciler } from "../worker/policy-reconciler.js";
+import { parseRuleInput } from "../domain/rule-schema.js";
 
 interface AuthProvider {
   login(email: string, password: string): Promise<AuthSession>;
@@ -110,6 +111,9 @@ export function createApp(dependencies: AppDependencies) {
     response.clearCookie("pc_refresh", cookieOptions);
     response.clearCookie("pc_csrf", { ...cookieOptions, httpOnly: false });
   };
+  const clearAccess = (response: Response): void => {
+    response.clearCookie("pc_access", cookieOptions);
+  };
 
   const authenticate = async (request: AuthenticatedRequest, response: Response, next: NextFunction) => {
     const accessToken = request.cookies.pc_access as string | undefined;
@@ -118,7 +122,7 @@ export function createApp(dependencies: AppDependencies) {
       request.user = await dependencies.auth.getUser(accessToken);
       return next();
     } catch {
-      clearSession(response);
+      clearAccess(response);
       return response.status(401).json({ error: "Sessão inválida ou expirada" });
     }
   };
@@ -141,6 +145,11 @@ export function createApp(dependencies: AppDependencies) {
       const input = loginSchema.parse(request.body);
       const session = await dependencies.auth.login(input.email, input.password);
       setSession(response, session);
+      await dependencies.audit?.record({
+        userId: session.userId,
+        action: "auth.login",
+        entityType: "session",
+      });
       response.json({ user: { id: session.userId, email: session.email } });
     } catch (error) {
       next(error);
@@ -160,6 +169,11 @@ export function createApp(dependencies: AppDependencies) {
   });
   app.post("/api/auth/logout", authenticate, requireCsrf, async (request, response) => {
     try {
+      await dependencies.audit?.record({
+        userId: (request as AuthenticatedRequest).user!.id,
+        action: "auth.logout",
+        entityType: "session",
+      });
       await dependencies.auth.logout(request.cookies.pc_access as string);
     } finally {
       clearSession(response);
@@ -193,7 +207,20 @@ export function createApp(dependencies: AppDependencies) {
     response.status(201).json({ rule });
   });
   api.put("/rules/:id", requireCsrf, async (request: AuthenticatedRequest, response) => {
-    const rule = await dependencies.rules.update(request.params.id as string, request.body, request.user!.id);
+    const id = request.params.id as string;
+    const existing = await dependencies.rules.getById(id);
+    if (!existing) return response.status(404).json({ error: "Regra não encontrada" });
+    const input = parseRuleInput(request.body);
+    const requested = new Set(input.targets.map((target) => `${target.kind}:${target.id}`));
+    const removed = existing.targets.filter((target) => !requested.has(`${target.kind}:${target.id}`));
+    if (removed.length) await dependencies.reconciler.releaseTargets(removed);
+    let rule;
+    try {
+      rule = await dependencies.rules.update(id, input, request.user!.id);
+    } catch (error) {
+      await dependencies.reconciler.reconcile();
+      throw error;
+    }
     await dependencies.reconciler.reconcile();
     response.json({ rule });
   });
@@ -214,8 +241,8 @@ export function createApp(dependencies: AppDependencies) {
     await dependencies.reconciler.reconcile();
     response.status(204).end();
   });
-  api.delete("/rules/:id/override", requireCsrf, async (request, response) => {
-    await dependencies.rules.clearOverride(request.params.id as string);
+  api.delete("/rules/:id/override", requireCsrf, async (request: AuthenticatedRequest, response) => {
+    await dependencies.rules.clearOverride(request.params.id as string, request.user!.id);
     await dependencies.reconciler.reconcile();
     response.status(204).end();
   });
@@ -249,12 +276,31 @@ export function createApp(dependencies: AppDependencies) {
   api.get("/integration/status", async (_request, response) => {
     response.json({ sync: await dependencies.sync.get() });
   });
-  api.post("/integration/test", requireCsrf, async (_request, response) => {
-    await dependencies.nextDns.getProfile();
-    response.json({ ok: true });
+  api.post("/integration/test", requireCsrf, async (request: AuthenticatedRequest, response) => {
+    const profile = await dependencies.nextDns.getProfile();
+    const settings = profile.settings as
+      | { logs?: { enabled?: boolean; drop?: { domain?: boolean } } }
+      | undefined;
+    const logsEnabled = settings?.logs?.enabled === true;
+    const domainsVisible = settings?.logs?.drop?.domain === false;
+    await dependencies.audit?.record({
+      userId: request.user!.id,
+      action: "integration.tested",
+      entityType: "nextdns",
+      details: { logsEnabled, domainsVisible },
+    });
+    response.json({
+      ok: true,
+      logs: { enabled: logsEnabled, domainsVisible, ready: logsEnabled && domainsVisible },
+    });
   });
-  api.post("/integration/sync", requireCsrf, async (_request, response) => {
+  api.post("/integration/sync", requireCsrf, async (request: AuthenticatedRequest, response) => {
     await dependencies.syncNow();
+    await dependencies.audit?.record({
+      userId: request.user!.id,
+      action: "integration.synced",
+      entityType: "nextdns",
+    });
     response.status(202).json({ ok: true });
   });
   app.use("/api", api);
