@@ -1,0 +1,204 @@
+import type { Pool } from "pg";
+
+import { normalizeDomain } from "../domain/domain-matcher.js";
+
+export interface CatalogServiceItem {
+  id: string;
+  name: string;
+  domains: string[];
+}
+
+export interface CatalogCategory {
+  id: string;
+  name: string;
+}
+
+export interface Catalog {
+  services: CatalogServiceItem[];
+  categories: CatalogCategory[];
+  sourceCommit: string | null;
+  refreshedAt: Date;
+  source: "github" | "database" | "bundled";
+}
+
+interface CatalogServiceOptions {
+  pool: Pool;
+  fetcher?: typeof fetch;
+  refreshHours?: number;
+}
+
+interface GithubTreeResponse {
+  sha?: string;
+  tree?: Array<{ path?: string; type?: string }>;
+}
+
+const TREE_URL = "https://api.github.com/repos/nextdns/services/git/trees/main?recursive=1";
+const RAW_BASE_URL = "https://raw.githubusercontent.com/nextdns/services/main/";
+
+const CATEGORIES: CatalogCategory[] = [
+  { id: "porn", name: "Conteúdo adulto" },
+  { id: "gambling", name: "Apostas" },
+  { id: "dating", name: "Relacionamentos" },
+  { id: "piracy", name: "Pirataria" },
+  { id: "social-networks", name: "Redes sociais" },
+  { id: "gaming", name: "Jogos" },
+  { id: "video-streaming", name: "Streaming de vídeo" },
+];
+
+const BUNDLED_SERVICES: CatalogServiceItem[] = [
+  { id: "youtube", name: "Youtube", domains: ["googlevideo.com", "youtube.com", "ytimg.com"] },
+  { id: "netflix", name: "Netflix", domains: ["netflix.com", "nflxvideo.net"] },
+  { id: "tiktok", name: "Tiktok", domains: ["tiktok.com", "tiktokcdn.com"] },
+  { id: "instagram", name: "Instagram", domains: ["cdninstagram.com", "instagram.com"] },
+  { id: "facebook", name: "Facebook", domains: ["facebook.com", "fbcdn.net"] },
+  { id: "roblox", name: "Roblox", domains: ["rbxcdn.com", "roblox.com"] },
+  { id: "fortnite", name: "Fortnite", domains: ["epicgames.com", "fortnite.com"] },
+  { id: "steam", name: "Steam", domains: ["steamcommunity.com", "steampowered.com"] },
+  { id: "twitch", name: "Twitch", domains: ["twitch.tv", "ttvnw.net"] },
+  { id: "spotify", name: "Spotify", domains: ["scdn.co", "spotify.com"] },
+  { id: "disneyplus", name: "Disney Plus", domains: ["disneyplus.com", "dssott.com"] },
+  { id: "primevideo", name: "Prime Video", domains: ["aiv-cdn.net", "primevideo.com"] },
+  { id: "xboxlive", name: "Xbox Live", domains: ["xbox.com", "xboxlive.com"] },
+  {
+    id: "playstation-network",
+    name: "Playstation Network",
+    domains: ["playstation.com", "playstation.net"],
+  },
+  { id: "discord", name: "Discord", domains: ["discord.com", "discordapp.com"] },
+  { id: "whatsapp", name: "Whatsapp", domains: ["whatsapp.com", "whatsapp.net"] },
+];
+
+function humanize(id: string): string {
+  return id
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+function parseDomains(contents: string): string[] {
+  const domains = contents
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("#"))
+    .map((line) => normalizeDomain(line))
+    .filter((domain): domain is string => Boolean(domain));
+
+  return [...new Set(domains)].sort();
+}
+
+function bundledCatalog(): Catalog {
+  return {
+    services: BUNDLED_SERVICES,
+    categories: CATEGORIES,
+    sourceCommit: null,
+    refreshedAt: new Date(0),
+    source: "bundled",
+  };
+}
+
+export class CatalogService {
+  private readonly pool: Pool;
+  private readonly fetcher: typeof fetch;
+  private readonly refreshMilliseconds: number;
+
+  constructor(options: CatalogServiceOptions) {
+    this.pool = options.pool;
+    this.fetcher = options.fetcher ?? fetch;
+    this.refreshMilliseconds = (options.refreshHours ?? 168) * 60 * 60 * 1_000;
+  }
+
+  async getCatalog(forceRefresh = false): Promise<Catalog> {
+    const stored = await this.readStored();
+    const stale = !stored || Date.now() - stored.refreshedAt.getTime() >= this.refreshMilliseconds;
+
+    if (!forceRefresh && !stale) {
+      return stored;
+    }
+
+    try {
+      return await this.refreshFromGithub();
+    } catch {
+      return stored ?? bundledCatalog();
+    }
+  }
+
+  private async refreshFromGithub(): Promise<Catalog> {
+    const treeResponse = await this.fetcher(TREE_URL, {
+      headers: { Accept: "application/vnd.github+json", "User-Agent": "nextdns-parental-control" },
+    });
+    if (!treeResponse.ok) {
+      throw new Error(`Falha ao atualizar catálogo: HTTP ${treeResponse.status}`);
+    }
+
+    const tree = (await treeResponse.json()) as GithubTreeResponse;
+    const paths = (tree.tree ?? [])
+      .filter((item) => item.type === "blob" && /^services\/[^/]+$/.test(item.path ?? ""))
+      .map((item) => item.path as string)
+      .sort();
+
+    if (paths.length === 0) {
+      throw new Error("Catálogo oficial vazio");
+    }
+
+    const services = await Promise.all(
+      paths.map(async (path): Promise<CatalogServiceItem | null> => {
+        const response = await this.fetcher(`${RAW_BASE_URL}${path}`);
+        if (!response.ok) {
+          throw new Error(`Falha ao baixar ${path}: HTTP ${response.status}`);
+        }
+        const domains = parseDomains(await response.text());
+        if (domains.length === 0) return null;
+        const id = path.slice("services/".length);
+        return { id, name: humanize(id), domains };
+      }),
+    );
+
+    const refreshedAt = new Date();
+    const catalog: Catalog = {
+      services: services.filter((service): service is CatalogServiceItem => service !== null),
+      categories: CATEGORIES,
+      sourceCommit: tree.sha ?? null,
+      refreshedAt,
+      source: "github",
+    };
+
+    await this.pool.query(
+      `INSERT INTO parental_control.catalog_snapshot
+        (singleton, source_commit, payload, refreshed_at)
+       VALUES (TRUE, $1, $2::jsonb, $3)
+       ON CONFLICT (singleton) DO UPDATE SET
+         source_commit = EXCLUDED.source_commit,
+         payload = EXCLUDED.payload,
+         refreshed_at = EXCLUDED.refreshed_at`,
+      [catalog.sourceCommit, JSON.stringify({ services: catalog.services, categories: catalog.categories }), refreshedAt],
+    );
+
+    return catalog;
+  }
+
+  private async readStored(): Promise<Catalog | null> {
+    const result = await this.pool.query<{
+      source_commit: string | null;
+      payload: { services: CatalogServiceItem[]; categories: CatalogCategory[] } | string;
+      refreshed_at: Date | string;
+    }>(
+      `SELECT source_commit, payload, refreshed_at
+       FROM parental_control.catalog_snapshot
+       WHERE singleton = TRUE`,
+    );
+
+    const row = result.rows[0];
+    if (!row) return null;
+    const payload = typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload;
+    if (!Array.isArray(payload.services) || !Array.isArray(payload.categories)) return null;
+
+    return {
+      services: payload.services,
+      categories: payload.categories,
+      sourceCommit: row.source_commit,
+      refreshedAt: new Date(row.refreshed_at),
+      source: "database",
+    };
+  }
+}

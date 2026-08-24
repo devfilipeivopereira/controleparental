@@ -1,0 +1,88 @@
+version: "3.9"
+
+services:
+  app:
+    image: ${APP_IMAGE:-nextdns-parental-control:0.1.0}
+    read_only: true
+    networks:
+      - FilipeNet
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      PUBLIC_BASE_URL: https://dns.filipeivopereira.com
+      TIMEZONE: America/Sao_Paulo
+      DATABASE_HOST: supabase_supabase_db
+      DATABASE_PORT: "5432"
+      DATABASE_NAME: postgres
+      DATABASE_USER: parental_control_app
+      DATABASE_PASSWORD_FILE: /run/secrets/parental_db_password
+      DATABASE_MAX_CONNECTIONS: "5"
+      DATABASE_SSL: "false"
+      SUPABASE_URL: http://supabase_supabase_kong:8000
+      SUPABASE_ANON_KEY_FILE: /run/secrets/supabase_anon_key
+      ADMIN_USER_ID: ${ADMIN_USER_ID}
+      NEXTDNS_PROFILE_ID: ${NEXTDNS_PROFILE_ID}
+      NEXTDNS_API_KEY_FILE: /run/secrets/nextdns_api_key
+      CATALOG_REFRESH_HOURS: "168"
+      LOG_FAILURE_GRACE_MINUTES: "30"
+    secrets:
+      - parental_db_password
+      - supabase_anon_key
+      - nextdns_api_key
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 256M
+        reservations:
+          memory: 96M
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 5
+        window: 60s
+      update_config:
+        parallelism: 1
+        order: start-first
+        failure_action: rollback
+        monitor: 45s
+      rollback_config:
+        parallelism: 1
+        order: stop-first
+      labels:
+        - traefik.enable=true
+        - traefik.docker.network=FilipeNet
+        - traefik.http.routers.nextdns-parental.rule=Host(`dns.filipeivopereira.com`)
+        - traefik.http.routers.nextdns-parental.entrypoints=websecure
+        - traefik.http.routers.nextdns-parental.tls=true
+        - traefik.http.routers.nextdns-parental.tls.certresolver=letsencryptresolver
+        - traefik.http.services.nextdns-parental.loadbalancer.server.port=3000
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  FilipeNet:
+    external: true
+
+secrets:
+  parental_db_password:
+    external: true
+  supabase_anon_key:
+    external: true
+  nextdns_api_key:
+    external: true

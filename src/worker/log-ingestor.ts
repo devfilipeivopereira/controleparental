@@ -1,0 +1,123 @@
+import { createHash } from "node:crypto";
+import type { RuleRepository } from "../db/rule-repository.js";
+import type { SyncRepository } from "../db/sync-repository.js";
+import type { UsageRepository } from "../db/usage-repository.js";
+import { matchControlledTargets } from "../domain/log-matcher.js";
+import { startOfLocalDay } from "../domain/time.js";
+import type { LogsPage, NextDnsLogEvent } from "../integrations/nextdns-client.js";
+
+export interface NextDnsLogSource {
+  getLogsPage(input: { from: Date; cursor?: string }): Promise<LogsPage>;
+  streamLogs(streamId: string | null, signal: AbortSignal): AsyncIterable<NextDnsLogEvent>;
+}
+
+interface LogIngestorOptions {
+  source: NextDnsLogSource;
+  ruleRepository: RuleRepository;
+  usageRepository: UsageRepository;
+  syncRepository: SyncRepository;
+  getServiceDomains: () => Promise<Map<string, string[]>>;
+  timezone: string;
+}
+
+export class NextDnsLogIngestor {
+  constructor(private readonly options: LogIngestorOptions) {}
+
+  async backfill(now = new Date()): Promise<void> {
+    try {
+      const state = await this.options.syncRepository.get();
+      const from = state.lastEventAt
+        ? new Date(state.lastEventAt.getTime() - 5 * 60_000)
+        : startOfLocalDay(now, this.options.timezone);
+      let cursor: string | undefined;
+      let streamId = state.lastEventId;
+      let lastEventAt = state.lastEventAt;
+      do {
+        const page = await this.options.source.getLogsPage({ from, ...(cursor ? { cursor } : {}) });
+        for (const event of page.events) {
+          await this.processEvent(event);
+          const timestamp = new Date(event.timestamp);
+          if (!Number.isNaN(timestamp.getTime()) && (!lastEventAt || timestamp > lastEventAt)) {
+            lastEventAt = timestamp;
+          }
+        }
+        cursor = page.nextCursor ?? undefined;
+        streamId = page.streamId ?? streamId;
+      } while (cursor);
+      await this.options.syncRepository.markHealthy({ lastEventId: streamId, lastEventAt });
+    } catch (error) {
+      await this.options.syncRepository.markDegraded(error);
+      throw error;
+    }
+  }
+
+  async consumeStreamOnce(signal: AbortSignal): Promise<void> {
+    const state = await this.options.syncRepository.get();
+    try {
+      for await (const event of this.options.source.streamLogs(state.lastEventId, signal)) {
+        await this.processEvent(event);
+        await this.options.syncRepository.markHealthy({
+          lastEventId: event.streamId ?? state.lastEventId,
+          lastEventAt: new Date(event.timestamp),
+        });
+      }
+    } catch (error) {
+      if (!signal.aborted) await this.options.syncRepository.markDegraded(error);
+      throw error;
+    }
+  }
+
+  async run(signal: AbortSignal): Promise<void> {
+    while (!signal.aborted) {
+      try {
+        await this.backfill();
+        await this.consumeStreamOnce(signal);
+      } catch {
+        if (!signal.aborted) {
+          await new Promise((resolve) => setTimeout(resolve, 5_000));
+        }
+      }
+    }
+  }
+
+  private async processEvent(event: NextDnsLogEvent): Promise<void> {
+    const eventAt = new Date(event.timestamp);
+    if (Number.isNaN(eventAt.getTime())) return;
+    const [rules, serviceDomains] = await Promise.all([
+      this.options.ruleRepository.list(),
+      this.options.getServiceDomains(),
+    ]);
+    let matches;
+    try {
+      matches = matchControlledTargets(event.domain, rules, serviceDomains);
+    } catch {
+      return;
+    }
+    for (const match of matches) {
+      const fingerprint = createHash("sha256")
+        .update(
+          [
+            match.ruleId,
+            event.timestamp,
+            event.domain,
+            event.status,
+            event.client ?? "",
+            event.device?.id ?? "",
+          ].join("|"),
+        )
+        .digest("hex");
+      await this.options.usageRepository.recordMatchedEvent({
+        fingerprint,
+        ruleId: match.ruleId,
+        targetId: match.targetId,
+        eventAt,
+        domain: event.domain,
+        rootDomain: event.root ?? null,
+        status: event.status,
+        reasons: event.reasons ?? [],
+        timezone: this.options.timezone,
+        activityWindowMinutes: match.activityWindowMinutes,
+      });
+    }
+  }
+}

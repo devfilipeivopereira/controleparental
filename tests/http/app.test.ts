@@ -1,0 +1,131 @@
+import { newDb } from "pg-mem";
+import type { Pool } from "pg";
+import request from "supertest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
+
+import { runMigrations } from "../../src/db/migrations.js";
+import { RuleRepository } from "../../src/db/rule-repository.js";
+import { SyncRepository } from "../../src/db/sync-repository.js";
+import { UsageRepository } from "../../src/db/usage-repository.js";
+import { createApp } from "../../src/http/app.js";
+
+const adminId = "11111111-1111-4111-8111-111111111111";
+const baseRule = {
+  name: "YouTube",
+  enabled: true,
+  scheduleEnabled: true,
+  quotaEnabled: false,
+  targets: [{ kind: "service", id: "youtube" }],
+  days: Array.from({ length: 7 }, (_, index) => ({
+    weekday: index + 1,
+    quotaMinutes: null,
+    windows: [{ start: "18:00", end: "20:00" }],
+  })),
+};
+
+let pool: Pool;
+
+beforeEach(async () => {
+  const database = newDb();
+  const adapter = database.adapters.createPg();
+  pool = new adapter.Pool() as Pool;
+  await runMigrations(pool);
+});
+
+function makeApp() {
+  const rules = new RuleRepository(pool);
+  const usage = new UsageRepository(pool);
+  const sync = new SyncRepository(pool);
+  return createApp({
+    production: true,
+    publicBaseUrl: "https://dns.filipeivopereira.com",
+    auth: {
+      login: vi.fn().mockResolvedValue({
+        accessToken: "access-token",
+        refreshToken: "refresh-token",
+        expiresIn: 3600,
+        userId: adminId,
+        email: "admin@example.com",
+      }),
+      refresh: vi.fn().mockResolvedValue({
+        accessToken: "new-access",
+        refreshToken: "new-refresh",
+        expiresIn: 3600,
+        userId: adminId,
+        email: "admin@example.com",
+      }),
+      logout: vi.fn().mockResolvedValue(undefined),
+      getUser: vi.fn().mockResolvedValue({ id: adminId, email: "admin@example.com" }),
+    },
+    rules,
+    usage,
+    sync,
+    catalog: { getCatalog: vi.fn().mockResolvedValue({ services: [], categories: [] }) },
+    reconciler: {
+      reconcile: vi.fn().mockResolvedValue([]),
+      releaseTargets: vi.fn().mockResolvedValue(undefined),
+    },
+    nextDns: { getProfile: vi.fn().mockResolvedValue({ id: "profile" }) },
+    syncNow: vi.fn().mockResolvedValue(undefined),
+  });
+}
+
+describe("HTTP app security and API", () => {
+  test("exposes a minimal public health response", async () => {
+    const response = await request(makeApp()).get("/health").expect(200);
+    expect(response.body).toEqual({ status: "ok" });
+    expect(JSON.stringify(response.body)).not.toContain("profile");
+  });
+
+  test("logs in using secure HttpOnly strict cookies", async () => {
+    const response = await request(makeApp())
+      .post("/api/auth/login")
+      .send({ email: "admin@example.com", password: "very-secret" })
+      .expect(200);
+    const cookies = response.headers["set-cookie"] as unknown as string[];
+    expect(cookies.join("\n")).toMatch(/pc_access=.*HttpOnly.*Secure.*SameSite=Strict/i);
+    expect(cookies.join("\n")).toMatch(/pc_refresh=.*HttpOnly.*Secure.*SameSite=Strict/i);
+    expect(cookies.join("\n")).toMatch(/pc_csrf=.*Secure.*SameSite=Strict/i);
+    expect(response.body).toEqual({ user: { id: adminId, email: "admin@example.com" } });
+  });
+
+  test("rejects state changes without CSRF and accepts a matching token", async () => {
+    const app = makeApp();
+    const cookie = "pc_access=access-token; pc_csrf=csrf-token";
+    await request(app).post("/api/rules").set("Cookie", cookie).send(baseRule).expect(403);
+
+    const response = await request(app)
+      .post("/api/rules")
+      .set("Cookie", cookie)
+      .set("x-csrf-token", "csrf-token")
+      .send(baseRule)
+      .expect(201);
+    expect(response.body.rule).toEqual(expect.objectContaining({ name: "YouTube" }));
+  });
+
+  test("requires an authenticated administrator for private endpoints", async () => {
+    await request(makeApp()).get("/api/dashboard").expect(401);
+    const response = await request(makeApp())
+      .get("/api/auth/me")
+      .set("Cookie", "pc_access=access-token")
+      .expect(200);
+    expect(response.body.user.id).toBe(adminId);
+  });
+
+  test("rate limits repeated login attempts and validates request bodies", async () => {
+    const app = makeApp();
+    await request(app).post("/api/auth/login").send({ email: "not-an-email", password: "short" }).expect(400);
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await request(app)
+        .post("/api/auth/login")
+        .set("x-forwarded-for", "198.51.100.22")
+        .send({ email: "admin@example.com", password: "very-secret" })
+        .expect(200);
+    }
+    await request(app)
+      .post("/api/auth/login")
+      .set("x-forwarded-for", "198.51.100.22")
+      .send({ email: "admin@example.com", password: "very-secret" })
+      .expect(429);
+  });
+});
