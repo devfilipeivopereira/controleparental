@@ -6,7 +6,12 @@ export async function runMigrations(
   pool: Pool,
   migrationsDirectory = resolve(process.cwd(), "migrations"),
 ): Promise<void> {
-  await pool.query("CREATE SCHEMA IF NOT EXISTS parental_control");
+  const schema = await pool.query(
+    "SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'parental_control'",
+  );
+  if (!schema.rowCount) {
+    await pool.query("CREATE SCHEMA parental_control");
+  }
   await pool.query(`
     CREATE TABLE IF NOT EXISTS parental_control.schema_migrations (
       filename text PRIMARY KEY,
