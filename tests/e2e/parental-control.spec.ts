@@ -21,19 +21,21 @@ test("login, regra, exceção, histórico e dashboard", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Visão geral" })).toBeVisible();
   await page.unroute("**/api/dashboard");
 
-  await page.getByRole("link", { name: /Criar regra|Montar primeira regra/ }).first().click();
+  await page.getByRole("link", { name: /Adicionar serviço|Escolher serviços/ }).first().click();
+  await page.getByRole("button", { name: "Usar categoria ou domínio" }).click();
   await page.getByLabel("Nome da regra").fill("Streaming da família");
   await page.getByPlaceholder("exemplo.com").fill("example.com");
   await page.getByRole("button", { name: "Adicionar" }).click();
   await page.getByRole("button", { name: "Continuar" }).click();
   await page.getByRole("button", { name: "Continuar" }).click();
-  await page.getByRole("button", { name: "Salvar regra" }).click();
+  await page.getByRole("button", { name: "Criar regras" }).click();
 
-  await expect(page.getByRole("heading", { name: "Streaming da família" })).toBeVisible();
-  await expect(page.getByText("example.com")).toBeVisible();
-  await page.getByRole("button", { name: "Bloquear 30 min" }).click();
-  await expect(page.getByText("Bloqueio temporário")).toBeVisible();
-  await expect(page.getByText("Bloqueado")).toBeVisible();
+  const streamingCard = page.getByRole("article", { name: "Regra Streaming da família" });
+  await expect(streamingCard.getByRole("heading", { name: "Streaming da família" })).toBeVisible();
+  await expect(streamingCard.getByText("example.com")).toBeVisible();
+  await streamingCard.getByRole("button", { name: "Bloquear 30 min" }).click();
+  await expect(streamingCard.getByText("Bloqueio temporário")).toBeVisible();
+  await expect(streamingCard.getByText("Bloqueado")).toBeVisible();
 
   await page.getByRole("link", { name: "Histórico" }).click();
   await expect(page.getByRole("heading", { name: "Histórico" })).toBeVisible();

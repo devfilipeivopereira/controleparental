@@ -27,6 +27,13 @@ export function partsToQuota(parts: QuotaParts): number {
   return Math.min(1440, Math.max(1, hours * 60 + minutes));
 }
 
+export function enableQuotaDefaults(days: DayPolicy[]): DayPolicy[] {
+  return days.map((day) => ({
+    ...day,
+    quotaMinutes: day.quotaMinutes ?? 60,
+  }));
+}
+
 export function copyDayConfiguration(
   days: DayPolicy[],
   sourceWeekday: number,

@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   buildBulkPayload,
   copyDayConfiguration,
+  enableQuotaDefaults,
   partsToQuota,
   quotaToParts,
 } from "../../web/rule-form.js";
@@ -68,5 +69,11 @@ describe("rule form transformations", () => {
     );
     expect(payload.days.every((day) => day.windows.length === 0)).toBe(true);
     expect(payload.days[0]?.quotaMinutes).toBe(90);
+  });
+
+  test("materializes a one-hour default when quota is enabled after creation", () => {
+    const withoutQuota = days.map((day) => ({ ...day, quotaMinutes: null }));
+
+    expect(enableQuotaDefaults(withoutQuota).every((day) => day.quotaMinutes === 60)).toBe(true);
   });
 });

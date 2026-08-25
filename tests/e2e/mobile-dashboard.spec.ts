@@ -30,8 +30,28 @@ test("cria um serviço e administra sua regra pelo dashboard móvel", async ({ p
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
   ).toBe(true);
 
+  await card.getByRole("button", { name: "Bloquear 30 min" }).click();
+  await expect(card.getByText("Bloqueio temporário")).toBeVisible();
+  await expect(card.getByText("Remover exceção ativa")).toBeVisible();
   await card.getByRole("link", { name: "Editar YouTube" }).click();
   await expect(page.getByRole("heading", { name: "Editar limite" })).toBeVisible();
+  await page.getByRole("button", { name: "Configurar 1 serviço" }).click();
+  await page.getByRole("button", { name: "+ Adicionar janela" }).click();
+  await page.getByRole("button", { name: "Continuar" }).click();
+  await page.getByLabel("Ativar cota diária").check();
+  await page.getByLabel("Horas de segunda-feira").fill("1");
+  await page.getByLabel("Minutos de segunda-feira").fill("30");
+  await page.getByRole("button", { name: "Atualizar regra" }).click();
+
+  const updatedCard = page.getByRole("article", { name: "Regra YouTube" });
+  await expect(updatedCard.getByText("Bloqueio temporário")).toHaveCount(0);
+  await expect(updatedCard.getByText("Remover exceção ativa")).toHaveCount(0);
+  await updatedCard.getByRole("link", { name: "Editar YouTube" }).click();
+  await page.getByRole("button", { name: "Configurar 1 serviço" }).click();
+  await expect(page.getByLabel(/Início da janela .*segunda-feira/i)).toHaveCount(2);
+  await page.getByRole("button", { name: "Continuar" }).click();
+  await expect(page.getByLabel("Horas de segunda-feira")).toHaveValue("1");
+  await expect(page.getByLabel("Minutos de segunda-feira")).toHaveValue("30");
 });
 
 test("mantém login, catálogo e navegação utilizáveis em 320 pixels", async ({ page }) => {

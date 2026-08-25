@@ -1,4 +1,4 @@
-import { partsToQuota, quotaToParts } from "../rule-form";
+import { enableQuotaDefaults, partsToQuota, quotaToParts } from "../rule-form";
 import type { DayPolicy } from "../types";
 
 const weekdays = [
@@ -39,6 +39,11 @@ export function QuotaEditor({
     );
   }
 
+  function toggle(nextEnabled: boolean) {
+    if (nextEnabled) onChange(enableQuotaDefaults(days));
+    onEnabledChange(nextEnabled);
+  }
+
   return (
     <section className="form-card quota-editor">
       <div className="switch-row">
@@ -52,7 +57,7 @@ export function QuotaEditor({
             type="checkbox"
             checked={enabled && !disabled}
             disabled={disabled}
-            onChange={(event) => onEnabledChange(event.target.checked)}
+            onChange={(event) => toggle(event.target.checked)}
           />
         </label>
       </div>

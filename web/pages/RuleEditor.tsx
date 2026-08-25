@@ -152,7 +152,7 @@ export function RuleEditor() {
           targets,
           days: days.map((day) => ({
             ...day,
-            quotaMinutes: quotaEnabled && !hasCategory ? Number(day.quotaMinutes) : null,
+            quotaMinutes: quotaEnabled && !hasCategory ? (day.quotaMinutes ?? 60) : null,
             windows: scheduleEnabled ? day.windows : [],
           })),
         };
