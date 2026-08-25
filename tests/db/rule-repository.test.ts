@@ -6,6 +6,7 @@ import { RuleRepository } from "../../src/db/rule-repository.js";
 
 let pool: Pool;
 let repository: RuleRepository;
+const adminId = "11111111-1111-4111-8111-111111111111";
 
 const ruleInput = {
   name: "YouTube",
@@ -29,6 +30,24 @@ beforeEach(async () => {
 });
 
 describe("RuleRepository", () => {
+  async function createMany(inputs: unknown[]) {
+    const method = (repository as unknown as { createMany?: Function }).createMany;
+    expect(method).toBeTypeOf("function");
+    return method!.call(repository, inputs, adminId) as ReturnType<RuleRepository["list"]>;
+  }
+
+  async function listPending(now = new Date("2030-08-25T12:00:00Z")) {
+    const method = (
+      repository as unknown as {
+        listPendingTargetReleases?: Function;
+      }
+    ).listPendingTargetReleases;
+    expect(method).toBeTypeOf("function");
+    return method!.call(repository, now) as Promise<
+      Array<{ id: string; kind: string; externalId: string; attempts: number }>
+    >;
+  }
+
   test("persists and reconstructs a complete weekly rule", async () => {
     const created = await repository.create(ruleInput, "11111111-1111-4111-8111-111111111111");
     const loaded = await repository.getById(created.id);
@@ -50,6 +69,36 @@ describe("RuleRepository", () => {
         "11111111-1111-4111-8111-111111111111",
       ),
     ).rejects.toThrow("já pertence");
+  });
+
+  test("creates one independent rule per service in one transaction", async () => {
+    const created = await createMany([
+      ruleInput,
+      {
+        ...ruleInput,
+        name: "Netflix",
+        targets: [{ kind: "service" as const, id: "netflix" }],
+      },
+    ]);
+
+    expect(created.map((rule) => rule.name)).toEqual(["YouTube", "Netflix"]);
+    expect(created.every((rule) => rule.targets.length === 1)).toBe(true);
+  });
+
+  test("rolls back the complete batch on a target conflict", async () => {
+    await repository.create(ruleInput, adminId);
+
+    await expect(
+      createMany([
+        {
+          ...ruleInput,
+          name: "Netflix",
+          targets: [{ kind: "service" as const, id: "netflix" }],
+        },
+        { ...ruleInput, name: "Outro YouTube" },
+      ]),
+    ).rejects.toThrow("já pertence");
+    expect((await repository.list()).map((rule) => rule.name)).toEqual(["YouTube"]);
   });
 
   test("replaces an existing temporary override atomically", async () => {
@@ -97,6 +146,30 @@ describe("RuleRepository", () => {
     );
   });
 
+  test("clears an override and queues a removed target during update", async () => {
+    const created = await repository.create(ruleInput, adminId);
+    await repository.setOverride(created.id, {
+      mode: "allow",
+      expiresAt: new Date("2026-08-25T20:00:00Z"),
+      createdBy: adminId,
+    });
+
+    const updated = await repository.update(
+      created.id,
+      {
+        ...ruleInput,
+        name: "Netflix",
+        targets: [{ kind: "service" as const, id: "netflix" }],
+      },
+      adminId,
+    );
+
+    expect(updated.override).toBeNull();
+    expect(await listPending()).toEqual([
+      expect.objectContaining({ kind: "service", externalId: "youtube", attempts: 0 }),
+    ]);
+  });
+
   test("preserves synchronization metadata for targets kept during an update", async () => {
     const created = await repository.create(ruleInput, "11111111-1111-4111-8111-111111111111");
     await repository.markTargetApplied(created.targets[0]!.recordId, true, true);
@@ -129,5 +202,15 @@ describe("RuleRepository", () => {
       expect.objectContaining({ id: "youtube", lastAppliedActive: true, createdByPanel: true }),
     ]);
     expect(await repository.getById(created.id)).toBeNull();
+  });
+
+  test("keeps a target release durable after deleting its rule", async () => {
+    const created = await repository.create(ruleInput, adminId);
+    await repository.remove(created.id, adminId);
+
+    expect(await repository.getById(created.id)).toBeNull();
+    expect(await listPending()).toEqual([
+      expect.objectContaining({ kind: "service", externalId: "youtube" }),
+    ]);
   });
 });

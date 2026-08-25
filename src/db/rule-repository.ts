@@ -29,6 +29,17 @@ export interface OverrideInput {
   createdBy: string;
 }
 
+export interface PendingTargetReleaseRecord {
+  id: string;
+  kind: RuleTargetRecord["kind"];
+  externalId: string;
+  createdByPanel: boolean;
+  attempts: number;
+  nextAttemptAt: Date;
+  lastError: string | null;
+  requestedAt: Date;
+}
+
 function minuteToClock(value: number): string {
   return `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
 }
@@ -37,30 +48,43 @@ export class RuleRepository {
   constructor(private readonly pool: Pool) {}
 
   async create(input: unknown, userId: string): Promise<RuleRecord> {
-    const rule = parseRuleInput(input);
-    const id = randomUUID();
+    return (await this.createMany([input], userId))[0]!;
+  }
+
+  async createMany(inputs: unknown[], userId: string): Promise<RuleRecord[]> {
+    const rules = inputs.map((input) => parseRuleInput(input));
+    const requestedKeys = rules.flatMap((rule) =>
+      rule.targets.map((target) => `${target.kind}:${target.id}`),
+    );
+    if (new Set(requestedKeys).size !== requestedKeys.length) {
+      throw new Error("Um dos alvos já pertence a outra regra");
+    }
+    const existingTargets = await this.pool.query<{
+      kind: RuleTargetRecord["kind"];
+      external_id: string;
+    }>("SELECT kind, external_id FROM parental_control.targets");
+    if (
+      existingTargets.rows.some((target) =>
+        requestedKeys.includes(`${target.kind}:${target.external_id}`),
+      )
+    ) {
+      throw new Error("Um dos alvos já pertence a outra regra");
+    }
+    const ids = rules.map(() => randomUUID());
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query(
-        `INSERT INTO parental_control.rules
-          (id, name, enabled, schedule_enabled, quota_enabled)
-         VALUES ($1, $2, $3, $4, $5)`,
-        [id, rule.name, rule.enabled, rule.scheduleEnabled, rule.quotaEnabled],
-      );
-      await this.insertChildren(client, id, rule);
-      await this.audit(client, userId, "rule.created", "rule", id, { name: rule.name });
+      for (const [index, rule] of rules.entries()) {
+        await this.insertRule(client, ids[index]!, rule, userId);
+      }
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
-      if ((error as { code?: string }).code === "23505" || String(error).includes("duplicate key")) {
-        throw new Error("Um dos alvos já pertence a outra regra");
-      }
-      throw error;
+      throw this.mapConflict(error);
     } finally {
       client.release();
     }
-    return (await this.getById(id))!;
+    return Promise.all(ids.map(async (id) => (await this.getById(id))!));
   }
 
   async getById(id: string): Promise<RuleRecord | null> {
@@ -152,11 +176,11 @@ export class RuleRepository {
 
   async update(id: string, input: unknown, userId: string): Promise<RuleRecord> {
     const rule = parseRuleInput(input);
+    const existing = await this.getById(id);
+    if (!existing) throw new Error("Regra não encontrada");
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      const current = await client.query("SELECT id FROM parental_control.rules WHERE id = $1", [id]);
-      if (!current.rowCount) throw new Error("Regra não encontrada");
       await client.query(
         `UPDATE parental_control.rules SET
           name = $2, enabled = $3, schedule_enabled = $4, quota_enabled = $5, updated_at = now()
@@ -165,19 +189,15 @@ export class RuleRepository {
       );
       await client.query("DELETE FROM parental_control.day_policies WHERE rule_id = $1", [id]);
       await client.query("DELETE FROM parental_control.schedule_windows WHERE rule_id = $1", [id]);
-      const existingTargets = await client.query<{
-        id: string;
-        kind: RuleTargetRecord["kind"];
-        external_id: string;
-      }>("SELECT id, kind, external_id FROM parental_control.targets WHERE rule_id = $1", [id]);
       const requestedKeys = new Set(rule.targets.map((target) => `${target.kind}:${target.id}`));
-      for (const target of existingTargets.rows) {
-        if (!requestedKeys.has(`${target.kind}:${target.external_id}`)) {
-          await client.query("DELETE FROM parental_control.targets WHERE id = $1", [target.id]);
+      for (const target of existing.targets) {
+        if (!requestedKeys.has(`${target.kind}:${target.id}`)) {
+          await this.enqueueTargetRelease(client, target);
+          await client.query("DELETE FROM parental_control.targets WHERE id = $1", [target.recordId]);
         }
       }
       const existingKeys = new Set(
-        existingTargets.rows.map((target) => `${target.kind}:${target.external_id}`),
+        existing.targets.map((target) => `${target.kind}:${target.id}`),
       );
       await this.insertTargets(
         client,
@@ -185,14 +205,21 @@ export class RuleRepository {
         rule.targets.filter((target) => !existingKeys.has(`${target.kind}:${target.id}`)),
       );
       await this.insertPolicies(client, id, rule);
-      await this.audit(client, userId, "rule.updated", "rule", id, { name: rule.name });
+      if (existing.override) {
+        await client.query("DELETE FROM parental_control.overrides WHERE rule_id = $1", [id]);
+        await this.audit(client, userId, "override.cleared", "rule", id, {
+          reason: "rule.updated",
+        });
+      }
+      await this.audit(client, userId, "rule.updated", "rule", id, {
+        before: this.auditSnapshot(existing),
+        after: this.auditSnapshot(rule),
+        overrideCleared: Boolean(existing.override),
+      });
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK");
-      if ((error as { code?: string }).code === "23505" || String(error).includes("duplicate key")) {
-        throw new Error("Um dos alvos já pertence a outra regra");
-      }
-      throw error;
+      throw this.mapConflict(error);
     } finally {
       client.release();
     }
@@ -206,6 +233,9 @@ export class RuleRepository {
     try {
       await client.query("BEGIN");
       await this.audit(client, userId, "rule.deleted", "rule", id, { name: existing.name });
+      for (const target of existing.targets) {
+        await this.enqueueTargetRelease(client, target);
+      }
       await client.query("DELETE FROM parental_control.rules WHERE id = $1", [id]);
       await client.query("COMMIT");
       return existing.targets;
@@ -215,6 +245,59 @@ export class RuleRepository {
     } finally {
       client.release();
     }
+  }
+
+  async listPendingTargetReleases(
+    now = new Date(),
+    limit = 50,
+  ): Promise<PendingTargetReleaseRecord[]> {
+    const result = await this.pool.query<{
+      id: string;
+      kind: RuleTargetRecord["kind"];
+      external_id: string;
+      created_by_panel: boolean;
+      attempts: number;
+      next_attempt_at: Date;
+      last_error: string | null;
+      requested_at: Date;
+    }>(
+      `SELECT id, kind, external_id, created_by_panel, attempts,
+              next_attempt_at, last_error, requested_at
+       FROM parental_control.pending_target_releases
+       WHERE next_attempt_at <= $1
+       ORDER BY next_attempt_at, requested_at
+       LIMIT $2`,
+      [now, Math.min(Math.max(limit, 1), 100)],
+    );
+    return result.rows.map((row) => ({
+      id: row.id,
+      kind: row.kind,
+      externalId: row.external_id,
+      createdByPanel: row.created_by_panel,
+      attempts: row.attempts,
+      nextAttemptAt: row.next_attempt_at,
+      lastError: row.last_error,
+      requestedAt: row.requested_at,
+    }));
+  }
+
+  async completeTargetRelease(id: string): Promise<void> {
+    await this.pool.query("DELETE FROM parental_control.pending_target_releases WHERE id = $1", [id]);
+  }
+
+  async failTargetRelease(id: string, error: unknown, nextAttemptAt: Date): Promise<void> {
+    await this.pool.query(
+      `UPDATE parental_control.pending_target_releases SET
+         attempts = attempts + 1,
+         next_attempt_at = $2,
+         last_error = $3
+       WHERE id = $1`,
+      [
+        id,
+        nextAttemptAt,
+        error instanceof Error ? error.message.slice(0, 1000) : String(error).slice(0, 1000),
+      ],
+    );
   }
 
   async markTargetApplied(
@@ -277,6 +360,24 @@ export class RuleRepository {
     }
   }
 
+  private async insertRule(
+    client: PoolClient,
+    id: string,
+    rule: RuleInput,
+    userId: string,
+  ): Promise<void> {
+    await client.query(
+      `INSERT INTO parental_control.rules
+        (id, name, enabled, schedule_enabled, quota_enabled)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [id, rule.name, rule.enabled, rule.scheduleEnabled, rule.quotaEnabled],
+    );
+    await this.insertChildren(client, id, rule);
+    await this.audit(client, userId, "rule.created", "rule", id, {
+      after: this.auditSnapshot(rule),
+    });
+  }
+
   private async insertChildren(client: PoolClient, ruleId: string, rule: RuleInput): Promise<void> {
     await this.insertTargets(client, ruleId, rule.targets);
     await this.insertPolicies(client, ruleId, rule);
@@ -289,12 +390,65 @@ export class RuleRepository {
   ): Promise<void> {
     for (const target of targets) {
       await client.query(
+        `DELETE FROM parental_control.pending_target_releases
+         WHERE kind = $1 AND external_id = $2`,
+        [target.kind, target.id],
+      );
+      await client.query(
         `INSERT INTO parental_control.targets
           (id, rule_id, kind, external_id, display_name)
          VALUES ($1, $2, $3, $4, $5)`,
         [randomUUID(), ruleId, target.kind, target.id, target.id],
       );
     }
+  }
+
+  private async enqueueTargetRelease(
+    client: PoolClient,
+    target: RuleTargetRecord,
+  ): Promise<void> {
+    await client.query(
+      `INSERT INTO parental_control.pending_target_releases
+        (id, kind, external_id, created_by_panel)
+       VALUES ($1, $2, $3, $4)
+       ON CONFLICT (kind, external_id) DO UPDATE SET
+         created_by_panel = parental_control.pending_target_releases.created_by_panel
+           OR EXCLUDED.created_by_panel,
+         attempts = 0,
+         next_attempt_at = now(),
+         last_error = NULL,
+         requested_at = now()`,
+      [randomUUID(), target.kind, target.id, target.createdByPanel],
+    );
+  }
+
+  private auditSnapshot(rule: {
+    name: string;
+    enabled: boolean;
+    scheduleEnabled: boolean;
+    quotaEnabled: boolean;
+    targets: Array<{ kind: RuleTargetRecord["kind"]; id: string }>;
+    days: RuleInput["days"];
+  }): Record<string, unknown> {
+    return {
+      name: rule.name,
+      enabled: rule.enabled,
+      scheduleEnabled: rule.scheduleEnabled,
+      quotaEnabled: rule.quotaEnabled,
+      targets: rule.targets.map(({ kind, id }) => ({ kind, id })),
+      days: rule.days,
+    };
+  }
+
+  private mapConflict(error: unknown): unknown {
+    if (
+      (error as { code?: string }).code === "23505" ||
+      String(error).includes("duplicate key") ||
+      String(error).includes("unique constraint")
+    ) {
+      return new Error("Um dos alvos já pertence a outra regra");
+    }
+    return error;
   }
 
   private async insertPolicies(client: PoolClient, ruleId: string, rule: RuleInput): Promise<void> {
