@@ -19,6 +19,50 @@ const daySchema = z.object({
   ),
 });
 
+interface PolicyConfiguration {
+  scheduleEnabled: boolean;
+  quotaEnabled: boolean;
+  days: Array<z.infer<typeof daySchema>>;
+}
+
+function validatePolicyConfiguration(
+  value: PolicyConfiguration,
+  context: z.RefinementCtx,
+): void {
+  if (!value.scheduleEnabled && !value.quotaEnabled) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Ative pelo menos agenda ou cota",
+      path: ["scheduleEnabled"],
+    });
+  }
+
+  const weekdays = new Set(value.days.map((day) => day.weekday));
+  if (value.days.length !== 7 || weekdays.size !== 7) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "A regra deve conter os sete dias da semana",
+      path: ["days"],
+    });
+  }
+
+  if (value.quotaEnabled && value.days.some((day) => day.quotaMinutes === null)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "Informe uma cota para os sete dias",
+      path: ["days"],
+    });
+  }
+
+  if (value.scheduleEnabled && !value.days.some((day) => day.windows.length > 0)) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "A agenda precisa de ao menos uma janela permitida",
+      path: ["days"],
+    });
+  }
+}
+
 const ruleInputSchema = z
   .object({
     name: z.string().trim().min(2).max(80),
@@ -29,22 +73,7 @@ const ruleInputSchema = z
     days: z.array(daySchema),
   })
   .superRefine((value, context) => {
-    if (!value.scheduleEnabled && !value.quotaEnabled) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Ative pelo menos agenda ou cota",
-        path: ["scheduleEnabled"],
-      });
-    }
-
-    const weekdays = new Set(value.days.map((day) => day.weekday));
-    if (value.days.length !== 7 || weekdays.size !== 7) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "A regra deve conter os sete dias da semana",
-        path: ["days"],
-      });
-    }
+    validatePolicyConfiguration(value, context);
 
     if (value.quotaEnabled && value.targets.some((target) => target.kind === "category")) {
       context.addIssue({
@@ -54,25 +83,24 @@ const ruleInputSchema = z
       });
     }
 
-    if (value.quotaEnabled && value.days.some((day) => day.quotaMinutes === null)) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "Informe uma cota para os sete dias",
-        path: ["days"],
-      });
-    }
-
-    if (value.scheduleEnabled && !value.days.some((day) => day.windows.length > 0)) {
-      context.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "A agenda precisa de ao menos uma janela permitida",
-        path: ["days"],
-      });
-    }
   });
+
+const bulkServiceRuleInputSchema = z
+  .object({
+    serviceIds: z
+      .array(z.string().trim().min(1).max(80))
+      .min(1, "Selecione ao menos um serviço")
+      .max(50, "Selecione no máximo 50 serviços"),
+    enabled: z.boolean(),
+    scheduleEnabled: z.boolean(),
+    quotaEnabled: z.boolean(),
+    days: z.array(daySchema),
+  })
+  .superRefine((value, context) => validatePolicyConfiguration(value, context));
 
 export type RuleInput = z.infer<typeof ruleInputSchema>;
 export type RuleTargetInput = RuleInput["targets"][number];
+export type BulkServiceRuleInput = z.infer<typeof bulkServiceRuleInputSchema>;
 
 export function parseRuleInput(input: unknown): RuleInput {
   const parsed = ruleInputSchema.parse(input);
@@ -88,4 +116,15 @@ export function parseRuleInput(input: unknown): RuleInput {
     throw new Error("A regra contém alvos duplicados");
   }
   return { ...parsed, targets };
+}
+
+export function parseBulkServiceRuleInput(input: unknown): BulkServiceRuleInput {
+  const parsed = bulkServiceRuleInputSchema.parse(input);
+  const serviceIds = parsed.serviceIds.map((id) =>
+    id.toLowerCase().replace(/\s+/g, "-"),
+  );
+  if (new Set(serviceIds).size !== serviceIds.length) {
+    throw new Error("O lote contém serviços duplicados");
+  }
+  return { ...parsed, serviceIds };
 }
