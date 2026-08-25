@@ -18,6 +18,7 @@ await runMigrations(pool);
 const rules = new RuleRepository(pool);
 const usage = new UsageRepository(pool);
 const sync = new SyncRepository(pool);
+await sync.markHealthy({ lastEventId: null, lastEventAt: new Date() });
 const adminId = "11111111-1111-4111-8111-111111111111";
 const session = {
   accessToken: "preview-access",

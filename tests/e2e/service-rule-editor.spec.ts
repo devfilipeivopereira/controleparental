@@ -9,12 +9,12 @@ test("seleciona vários serviços e abre a configuração individual", async ({ 
 
   const search = page.getByPlaceholder("Buscar serviço");
   await expect(search).toBeVisible();
-  await search.fill("YouTube");
-  await page.getByRole("button", { name: "Selecionar YouTube" }).click();
-  await search.fill("Netflix");
-  await page.getByRole("button", { name: "Selecionar Netflix" }).click();
+  await search.fill("WhatsApp");
+  await page.getByRole("button", { name: "Selecionar WhatsApp" }).click();
+  await search.fill("Prime Video");
+  await page.getByRole("button", { name: "Selecionar Prime Video" }).click();
   await page.getByRole("button", { name: "Configurar 2 serviços" }).click();
 
   await expect(page.getByRole("heading", { name: "Agenda semanal" })).toBeVisible();
-  await expect(page.getByText("YouTube + Netflix")).toBeVisible();
+  await expect(page.getByText("WhatsApp + Prime Video")).toBeVisible();
 });
