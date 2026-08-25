@@ -1,22 +1,358 @@
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
+import { QuotaEditor } from "../components/QuotaEditor";
+import { ServiceCatalog } from "../components/ServiceCatalog";
+import { WeeklyScheduleEditor } from "../components/WeeklyScheduleEditor";
+import { buildBulkPayload } from "../rule-form";
 import type { Catalog, DayPolicy, Rule, Target } from "../types";
 
-const weekdays = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"];
-const initialDays = (): DayPolicy[] => weekdays.map((_, index) => ({ weekday: index + 1, quotaMinutes: 60, windows: [{ start: "18:00", end: "20:00" }] }));
+const shortWeekdays = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"];
+const initialDays = (): DayPolicy[] =>
+  shortWeekdays.map((_, index) => ({
+    weekday: index + 1,
+    quotaMinutes: 60,
+    windows: [{ start: "18:00", end: "20:00" }],
+  }));
+
+type TargetMode = "services" | "custom";
+
 export function RuleEditor() {
-  const { id } = useParams(); const navigate = useNavigate();
-  const [step, setStep] = useState(1); const [catalog, setCatalog] = useState<Catalog>({ services: [], categories: [] });
-  const [name, setName] = useState(""); const [enabled, setEnabled] = useState(true); const [targets, setTargets] = useState<Target[]>([]);
-  const [scheduleEnabled, setScheduleEnabled] = useState(true); const [quotaEnabled, setQuotaEnabled] = useState(false); const [days, setDays] = useState(initialDays); const [domain, setDomain] = useState(""); const [error, setError] = useState("");
-  useEffect(() => { void api<Catalog>("/api/catalog").then(setCatalog); if (id) void api<{rule:Rule}>(`/api/rules/${id}`).then(({rule}) => { setName(rule.name); setEnabled(rule.enabled); setTargets(rule.targets.map(({kind,id})=>({kind,id}))); setScheduleEnabled(rule.scheduleEnabled); setQuotaEnabled(rule.quotaEnabled); setDays(rule.days); }); }, [id]);
-  const hasCategory = useMemo(() => targets.some(target => target.kind === "category"), [targets]);
-  function toggle(target: Target) { setTargets(current => current.some(item => item.kind === target.kind && item.id === target.id) ? current.filter(item => !(item.kind === target.kind && item.id === target.id)) : [...current, target]); }
-  function updateDay(index: number, patch: Partial<DayPolicy>) { setDays(current => current.map((day, item) => item === index ? {...day, ...patch} : day)); }
-  function updateWindow(dayIndex: number, windowIndex: number, patch: Partial<{start:string;end:string}>) { const windows = days[dayIndex]!.windows.map((window,index)=>index===windowIndex?{...window,...patch}:window); updateDay(dayIndex,{windows}); }
-  function addWindow(dayIndex: number) { updateDay(dayIndex,{windows:[...days[dayIndex]!.windows,{start:"20:30",end:"21:30"}]}); }
-  function removeWindow(dayIndex: number, windowIndex: number) { updateDay(dayIndex,{windows:days[dayIndex]!.windows.filter((_,index)=>index!==windowIndex)}); }
-  async function save(event: FormEvent) { event.preventDefault(); setError(""); try { const body = { name, enabled, scheduleEnabled, quotaEnabled: quotaEnabled && !hasCategory, targets, days: days.map(day => ({...day, quotaMinutes: quotaEnabled && !hasCategory ? Number(day.quotaMinutes) : null, windows: scheduleEnabled ? day.windows : []})) }; await api(id ? `/api/rules/${id}` : "/api/rules", { method: id ? "PUT" : "POST", body: JSON.stringify(body) }); navigate("/"); } catch (e) { setError(e instanceof Error ? e.message : "Não foi possível salvar"); } }
-  return <div className="page editor"><header className="page-head"><div><p className="eyebrow">REGRA {id ? "EXISTENTE" : "NOVA"}</p><h1>{id ? "Editar limite" : "Criar um limite"}</h1></div><div className="steps"><span className={step===1?"active":""}>1 Alvos</span><span className={step===2?"active":""}>2 Agenda</span><span className={step===3?"active":""}>3 Cotas</span></div></header><form onSubmit={save}>{step===1 && <section className="form-card"><h2>O que esta regra controla?</h2><label>Nome da regra<input value={name} onChange={e=>setName(e.target.value)} placeholder="Ex.: Jogos depois da escola" required minLength={2}/></label><h3>Serviços conhecidos</h3><div className="choice-grid">{catalog.services.map(service => <button type="button" className={targets.some(t=>t.kind==="service"&&t.id===service.id)?"choice selected":"choice"} key={service.id} onClick={()=>toggle({kind:"service",id:service.id})}>{service.name}</button>)}</div><h3>Categorias amplas</h3><div className="choice-grid compact">{catalog.categories.map(category => <button type="button" className={targets.some(t=>t.kind==="category"&&t.id===category.id)?"choice selected":"choice"} key={category.id} onClick={()=>toggle({kind:"category",id:category.id})}>{category.name}</button>)}</div><h3>Domínio personalizado</h3><div className="inline"><input value={domain} onChange={e=>setDomain(e.target.value)} placeholder="exemplo.com"/><button type="button" className="quiet" onClick={()=>{if(domain.trim()){toggle({kind:"domain",id:domain.trim()});setDomain("");}}}>Adicionar</button></div><div className="chips">{targets.map(t=><button type="button" key={`${t.kind}:${t.id}`} onClick={()=>toggle(t)}>{t.id} ×</button>)}</div></section>}{step===2 && <section className="form-card"><div className="switch-row"><div><h2>Agenda semanal</h2><p>O acesso só fica disponível dentro das janelas abaixo.</p></div><input type="checkbox" checked={scheduleEnabled} onChange={e=>setScheduleEnabled(e.target.checked)}/></div>{days.map((day,dayIndex)=><div className="day-windows" key={day.weekday}><strong>{weekdays[dayIndex]}</strong><div>{day.windows.map((window,windowIndex)=><div className="window-row" key={windowIndex}><input type="time" value={window.start} disabled={!scheduleEnabled} onChange={e=>updateWindow(dayIndex,windowIndex,{start:e.target.value})}/><span>até</span><input type="time" value={window.end} disabled={!scheduleEnabled} onChange={e=>updateWindow(dayIndex,windowIndex,{end:e.target.value})}/><button type="button" className="window-remove" aria-label="Remover janela" onClick={()=>removeWindow(dayIndex,windowIndex)}>×</button></div>)}<button type="button" className="add-window" disabled={!scheduleEnabled} onClick={()=>addWindow(dayIndex)}>+ Outra janela</button></div></div>)}</section>}{step===3 && <section className="form-card"><div className="switch-row"><div><h2>Cota diária estimada</h2><p>Cada consulta DNS abre até cinco minutos de atividade.</p></div><input type="checkbox" checked={quotaEnabled&&!hasCategory} disabled={hasCategory} onChange={e=>setQuotaEnabled(e.target.checked)}/></div>{hasCategory && <div className="notice">Categorias amplas aceitam agenda, mas não cota diária.</div>}{days.map((day,index)=><div className="day-row quota" key={day.weekday}><strong>{weekdays[index]}</strong><input type="number" min="1" max="1440" value={day.quotaMinutes??60} disabled={!quotaEnabled||hasCategory} onChange={e=>updateDay(index,{quotaMinutes:Number(e.target.value)})}/><span>minutos</span></div>)}<label className="check"><input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/> Ativar esta regra ao salvar</label></section>}{error&&<div className="error-box">{error}</div>}<footer className="form-actions"><button type="button" className="quiet" onClick={()=>step===1?navigate("/"):setStep(step-1)}>{step===1?"Cancelar":"Voltar"}</button>{step<3?<button type="button" className="primary" disabled={step===1&&(!name||targets.length===0)} onClick={event=>{event.preventDefault();setStep(current=>current+1)}}>Continuar</button>:<button type="submit" className="primary">Salvar regra</button>}</footer></form></div>;
+  const { id } = useParams();
+  const navigate = useNavigate();
+  const [step, setStep] = useState(1);
+  const [catalog, setCatalog] = useState<Catalog>({ services: [], categories: [] });
+  const [mode, setMode] = useState<TargetMode>("services");
+  const [name, setName] = useState("");
+  const [enabled, setEnabled] = useState(true);
+  const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
+  const [customTargets, setCustomTargets] = useState<Target[]>([]);
+  const [scheduleEnabled, setScheduleEnabled] = useState(true);
+  const [quotaEnabled, setQuotaEnabled] = useState(false);
+  const [days, setDays] = useState(initialDays);
+  const [domain, setDomain] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      api<Catalog>("/api/catalog"),
+      id ? api<{ rule: Rule }>(`/api/rules/${id}`) : Promise.resolve(null),
+    ])
+      .then(([nextCatalog, response]) => {
+        if (!active) return;
+        setCatalog(nextCatalog);
+        if (response) {
+          const rule = response.rule;
+          const serviceTargets = rule.targets.filter((target) => target.kind === "service");
+          const isIndividualService = serviceTargets.length === 1 && rule.targets.length === 1;
+          setMode(isIndividualService ? "services" : "custom");
+          setName(rule.name);
+          setEnabled(rule.enabled);
+          setSelectedServiceIds(serviceTargets.map((target) => target.id));
+          setCustomTargets(
+            isIndividualService
+              ? []
+              : rule.targets.map(({ kind, id: targetId }) => ({ kind, id: targetId })),
+          );
+          setScheduleEnabled(rule.scheduleEnabled);
+          setQuotaEnabled(rule.quotaEnabled);
+          setDays(rule.days);
+        }
+      })
+      .catch((caught: unknown) => {
+        if (active) setError(caught instanceof Error ? caught.message : "Falha ao carregar a regra");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [id]);
+
+  const selectedSet = useMemo(() => new Set(selectedServiceIds), [selectedServiceIds]);
+  const visibleServices = useMemo(
+    () =>
+      catalog.services.map((service) => {
+        if (service.configuredRuleId !== id) return service;
+        const { configuredRuleId: _configuredRuleId, ...currentService } = service;
+        return currentService;
+      }),
+    [catalog.services, id],
+  );
+  const selectedNames = selectedServiceIds
+    .map((serviceId) => catalog.services.find((service) => service.id === serviceId)?.name ?? serviceId)
+    .join(" + ");
+  const hasCategory = customTargets.some((target) => target.kind === "category");
+
+  function toggleService(serviceId: string) {
+    if (id) {
+      setSelectedServiceIds([serviceId]);
+      const service = catalog.services.find((item) => item.id === serviceId);
+      if (service) setName(service.name);
+      return;
+    }
+    setSelectedServiceIds((current) =>
+      current.includes(serviceId)
+        ? current.filter((item) => item !== serviceId)
+        : current.length < 50
+          ? [...current, serviceId]
+          : current,
+    );
+  }
+
+  function toggleCustomTarget(target: Target) {
+    setCustomTargets((current) =>
+      current.some((item) => item.kind === target.kind && item.id === target.id)
+        ? current.filter((item) => !(item.kind === target.kind && item.id === target.id))
+        : [...current, target],
+    );
+  }
+
+  function addDomain() {
+    const value = domain.trim();
+    if (!value) return;
+    toggleCustomTarget({ kind: "domain", id: value });
+    setDomain("");
+  }
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (submitting) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      if (mode === "services" && !id) {
+        await api<{ rules: Rule[] }>("/api/rules/bulk", {
+          method: "POST",
+          body: JSON.stringify(
+            buildBulkPayload(
+              { enabled, scheduleEnabled, quotaEnabled, days },
+              selectedServiceIds,
+            ),
+          ),
+        });
+      } else {
+        const targets: Target[] =
+          mode === "services"
+            ? selectedServiceIds.map((serviceId) => ({ kind: "service", id: serviceId }))
+            : customTargets;
+        const body = {
+          name:
+            name.trim() ||
+            (mode === "services"
+              ? catalog.services.find((service) => service.id === selectedServiceIds[0])?.name
+              : undefined),
+          enabled,
+          scheduleEnabled,
+          quotaEnabled: quotaEnabled && !hasCategory,
+          targets,
+          days: days.map((day) => ({
+            ...day,
+            quotaMinutes: quotaEnabled && !hasCategory ? Number(day.quotaMinutes) : null,
+            windows: scheduleEnabled ? day.windows : [],
+          })),
+        };
+        await api(id ? `/api/rules/${id}` : "/api/rules", {
+          method: id ? "PUT" : "POST",
+          body: JSON.stringify(body),
+        });
+      }
+      navigate("/");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Não foi possível salvar");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (loading) return <div className="app-loading">Carregando serviços…</div>;
+
+  return (
+    <div className="page editor">
+      <header className="page-head editor-head">
+        <div>
+          <p className="eyebrow">REGRA {id ? "EXISTENTE" : "NOVA"}</p>
+          <h1>{id ? "Editar limite" : "Criar limites"}</h1>
+          {step > 1 && mode === "services" && selectedNames && (
+            <p className="selected-summary">{selectedNames}</p>
+          )}
+        </div>
+        <div className="steps" aria-label="Etapas do editor">
+          <span className={step === 1 ? "active" : ""}>1 Serviços</span>
+          <span className={step === 2 ? "active" : ""}>2 Agenda</span>
+          <span className={step === 3 ? "active" : ""}>3 Tempo</span>
+        </div>
+      </header>
+      <form onSubmit={save}>
+        {step === 1 && mode === "services" && (
+          <section className="form-card catalog-card">
+            <div className="section-intro">
+              <div>
+                <h2>{id ? "Qual serviço esta regra controla?" : "Escolha os serviços"}</h2>
+                <p>
+                  {id
+                    ? "Escolha um serviço. Salvar atualizará o funcionamento desta regra."
+                    : "Cada seleção criará uma regra independente com a mesma configuração inicial."}
+                </p>
+              </div>
+              <button type="button" className="quiet" onClick={() => setMode("custom")}>
+                Usar categoria ou domínio
+              </button>
+            </div>
+            {id && (
+              <label className="rule-name-field">
+                Nome da regra
+                <input
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  minLength={2}
+                  maxLength={80}
+                  required
+                />
+              </label>
+            )}
+            <ServiceCatalog
+              services={visibleServices}
+              selectedIds={selectedSet}
+              onToggle={toggleService}
+              onEditExisting={(ruleId) => navigate(`/regras/${ruleId}`)}
+              onContinue={() => setStep(2)}
+            />
+          </section>
+        )}
+
+        {step === 1 && mode === "custom" && (
+          <section className="form-card">
+            <div className="section-intro">
+              <div>
+                <h2>Categoria ou domínio</h2>
+                <p>Use esta opção para controles amplos ou um grupo de domínios próprios.</p>
+              </div>
+              {!id && (
+                <button type="button" className="quiet" onClick={() => setMode("services")}>
+                  Escolher serviços conhecidos
+                </button>
+              )}
+            </div>
+            <label>
+              Nome da regra
+              <input
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder="Ex.: Sites de estudo"
+                required
+                minLength={2}
+                maxLength={80}
+              />
+            </label>
+            <h3>Categorias amplas</h3>
+            <div className="choice-grid compact">
+              {catalog.categories.map((category) => (
+                <button
+                  type="button"
+                  className={
+                    customTargets.some(
+                      (target) => target.kind === "category" && target.id === category.id,
+                    )
+                      ? "choice selected"
+                      : "choice"
+                  }
+                  key={category.id}
+                  onClick={() => toggleCustomTarget({ kind: "category", id: category.id })}
+                >
+                  {category.name}
+                </button>
+              ))}
+            </div>
+            <h3>Domínio personalizado</h3>
+            <div className="inline">
+              <input
+                value={domain}
+                onChange={(event) => setDomain(event.target.value)}
+                placeholder="exemplo.com"
+              />
+              <button type="button" className="quiet" onClick={addDomain}>
+                Adicionar
+              </button>
+            </div>
+            <div className="chips">
+              {customTargets.map((target) => (
+                <button
+                  type="button"
+                  key={`${target.kind}:${target.id}`}
+                  onClick={() => toggleCustomTarget(target)}
+                >
+                  {target.id} ×
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
+
+        {step === 2 && (
+          <WeeklyScheduleEditor
+            days={days}
+            enabled={scheduleEnabled}
+            onEnabledChange={setScheduleEnabled}
+            onChange={setDays}
+          />
+        )}
+
+        {step === 3 && (
+          <>
+            <QuotaEditor
+              days={days}
+              enabled={quotaEnabled}
+              disabled={hasCategory}
+              onEnabledChange={setQuotaEnabled}
+              onChange={setDays}
+            />
+            <label className="check rule-enabled-check">
+              <input
+                type="checkbox"
+                checked={enabled}
+                onChange={(event) => setEnabled(event.target.checked)}
+              />
+              Ativar {id ? "esta regra" : "as novas regras"} ao salvar
+            </label>
+          </>
+        )}
+
+        {error && <div className="error-box" role="alert">{error}</div>}
+        <footer className="form-actions editor-actions">
+          <button
+            type="button"
+            className="quiet"
+            onClick={() => (step === 1 ? navigate("/") : setStep((current) => current - 1))}
+          >
+            {step === 1 ? "Cancelar" : "Voltar"}
+          </button>
+          {step === 1 && mode === "custom" && (
+            <button
+              type="button"
+              className="primary"
+              disabled={!name.trim() || customTargets.length === 0}
+              onClick={() => setStep(2)}
+            >
+              Continuar
+            </button>
+          )}
+          {step === 2 && (
+            <button type="button" className="primary" onClick={() => setStep(3)}>
+              Continuar
+            </button>
+          )}
+          {step === 3 && (
+            <button type="submit" className="primary" disabled={submitting}>
+              {submitting ? "Salvando…" : id ? "Atualizar regra" : "Criar regras"}
+            </button>
+          )}
+        </footer>
+      </form>
+    </div>
+  );
 }

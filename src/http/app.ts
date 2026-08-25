@@ -353,10 +353,16 @@ export function createApp(dependencies: AppDependencies) {
 
   const staticDirectory = dependencies.staticDirectory;
   if (staticDirectory && existsSync(staticDirectory)) {
-    app.use(express.static(staticDirectory, { index: false, maxAge: dependencies.production ? "1h" : 0 }));
-    app.get(/^(?!\/api|\/health).*/, (_request, response) => {
-      response.sendFile(path.join(staticDirectory, "index.html"));
+    app.use((request, response, next) => {
+      const isClientRoute =
+        request.method === "GET" &&
+        !request.path.startsWith("/api") &&
+        request.path !== "/health" &&
+        path.extname(request.path) === "";
+      if (!isClientRoute) return next();
+      return response.sendFile("index.html", { root: staticDirectory });
     });
+    app.use(express.static(staticDirectory, { index: false, maxAge: dependencies.production ? "1h" : 0 }));
   }
 
   app.use((error: unknown, _request: Request, response: Response, _next: NextFunction) => {

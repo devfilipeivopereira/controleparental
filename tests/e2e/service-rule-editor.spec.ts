@@ -1,0 +1,20 @@
+import { expect, test } from "@playwright/test";
+
+test("seleciona vários serviços e abre a configuração individual", async ({ page }) => {
+  await page.goto("/");
+  await page.getByLabel("E-mail").fill("admin@example.com");
+  await page.getByLabel("Senha").fill("preview123");
+  await page.getByRole("button", { name: "Entrar no painel" }).click();
+  await page.getByRole("link", { name: "Nova regra" }).click();
+
+  const search = page.getByPlaceholder("Buscar serviço");
+  await expect(search).toBeVisible();
+  await search.fill("YouTube");
+  await page.getByRole("button", { name: "Selecionar YouTube" }).click();
+  await search.fill("Netflix");
+  await page.getByRole("button", { name: "Selecionar Netflix" }).click();
+  await page.getByRole("button", { name: "Configurar 2 serviços" }).click();
+
+  await expect(page.getByRole("heading", { name: "Agenda semanal" })).toBeVisible();
+  await expect(page.getByText("YouTube + Netflix")).toBeVisible();
+});

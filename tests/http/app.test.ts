@@ -1,6 +1,9 @@
 import { newDb } from "pg-mem";
 import type { Pool } from "pg";
 import request from "supertest";
+import { mkdtemp, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { runMigrations } from "../../src/db/migrations.js";
@@ -39,6 +42,7 @@ function makeApp(
     getStatuses?: ReturnType<typeof vi.fn>;
     reconcile?: ReturnType<typeof vi.fn>;
   } = {},
+  staticDirectory?: string,
 ) {
   const rules = new RuleRepository(pool);
   const usage = new UsageRepository(pool);
@@ -98,6 +102,7 @@ function makeApp(
     },
     nextDns: { getProfile: vi.fn().mockResolvedValue({ id: "profile" }) },
     syncNow: vi.fn().mockResolvedValue(undefined),
+    staticDirectory,
   });
 }
 
@@ -132,6 +137,21 @@ describe("HTTP app security and API", () => {
       .send(baseRule)
       .expect(201);
     expect(response.body.rule).toEqual(expect.objectContaining({ name: "YouTube" }));
+  });
+
+  test("serves the SPA shell for root and direct client-side routes", async () => {
+    const staticDirectory = await mkdtemp(path.join(tmpdir(), "parental-control-spa-"));
+    await writeFile(
+      path.join(staticDirectory, "index.html"),
+      "<!doctype html><html><body>Controle Parental</body></html>",
+    );
+    const app = makeApp(undefined, undefined, {}, staticDirectory);
+
+    for (const route of ["/", "/login", "/regras/nova", "/regras/rule-1/editar"]) {
+      const response = await request(app).get(route).expect(200);
+      expect(response.type).toMatch(/html/);
+      expect(response.text).toContain("Controle Parental");
+    }
   });
 
   test("creates independent service rules through the protected bulk endpoint", async () => {

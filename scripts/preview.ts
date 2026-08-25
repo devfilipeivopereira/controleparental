@@ -31,6 +31,26 @@ const catalog = new CatalogService({
   refreshHours: Number.POSITIVE_INFINITY,
   fetcher: async () => new Response("offline", { status: 503 }),
 });
+const readStatuses = async () =>
+  (await rules.list()).map((rule) => {
+    const override = rule.override && rule.override.expiresAt > new Date() ? rule.override : null;
+    const blocked = override?.mode === "block";
+    return {
+      ruleId: rule.id,
+      name: rule.name,
+      decision: blocked ? ("blocked" as const) : ("allowed" as const),
+      reason: override
+        ? blocked
+          ? ("override_block" as const)
+          : ("override_allow" as const)
+        : ("allowed" as const),
+      usedMinutes: 0,
+      limitMinutes: rule.quotaEnabled ? (rule.days[0]?.quotaMinutes ?? null) : null,
+      nextTransitionAt: null,
+      appliedState: blocked ? ("blocked" as const) : ("allowed" as const),
+      syncHealth: "initializing" as const,
+    };
+  });
 const app = createApp({
   production: false,
   publicBaseUrl: "http://127.0.0.1:3100",
@@ -46,20 +66,8 @@ const app = createApp({
   audit: new AuditRepository(pool),
   catalog,
   reconciler: {
-    reconcile: async () => (await rules.list()).map((rule) => {
-      const override = rule.override && rule.override.expiresAt > new Date() ? rule.override : null;
-      const blocked = override?.mode === "block";
-      return ({
-      ruleId: rule.id,
-      name: rule.name,
-      decision: blocked ? "blocked" as const : "allowed" as const,
-      reason: override ? (blocked ? "override_block" as const : "override_allow" as const) : "allowed" as const,
-      usedMinutes: 0,
-      limitMinutes: rule.quotaEnabled ? (rule.days[0]?.quotaMinutes ?? null) : null,
-      nextTransitionAt: null,
-      appliedState: blocked ? "blocked" as const : "allowed" as const,
-      syncHealth: "initializing" as const,
-    }); }),
+    getStatuses: readStatuses,
+    reconcile: readStatuses,
     releaseTargets: async () => undefined,
   },
   nextDns: { getProfile: async () => ({ id: "preview" }) },
