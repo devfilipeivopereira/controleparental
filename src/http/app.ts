@@ -14,7 +14,8 @@ import type { SyncRepository } from "../db/sync-repository.js";
 import type { UsageRepository } from "../db/usage-repository.js";
 import type { AuthSession } from "../integrations/supabase-auth.js";
 import type { PolicyReconciler } from "../worker/policy-reconciler.js";
-import { parseRuleInput } from "../domain/rule-schema.js";
+import { parseBulkServiceRuleInput } from "../domain/rule-schema.js";
+import type { Catalog } from "../integrations/catalog-service.js";
 
 interface AuthProvider {
   login(email: string, password: string): Promise<AuthSession>;
@@ -31,8 +32,9 @@ interface AppDependencies {
   usage: UsageRepository;
   sync: SyncRepository;
   audit?: AuditRepository;
-  catalog: { getCatalog(forceRefresh?: boolean): Promise<unknown> };
-  reconciler: Pick<PolicyReconciler, "reconcile" | "releaseTargets">;
+  catalog: { getCatalog(forceRefresh?: boolean): Promise<Catalog> };
+  reconciler: Pick<PolicyReconciler, "reconcile" | "getStatuses"> &
+    Partial<Pick<PolicyReconciler, "releaseTargets">>;
   nextDns: { getProfile(): Promise<Record<string, unknown>> };
   syncNow(): Promise<void>;
   staticDirectory?: string;
@@ -140,6 +142,13 @@ export function createApp(dependencies: AppDependencies) {
     legacyHeaders: false,
     message: { error: "Muitas tentativas de login; aguarde alguns minutos" },
   });
+  const bulkRuleLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 20,
+    standardHeaders: "draft-8",
+    legacyHeaders: false,
+    message: { error: "Muitos lotes criados; aguarde alguns minutos" },
+  });
   app.post("/api/auth/login", loginLimiter, async (request, response, next) => {
     try {
       const input = loginSchema.parse(request.body);
@@ -189,12 +198,32 @@ export function createApp(dependencies: AppDependencies) {
   api.get("/dashboard", async (_request, response) => {
     const [rules, statuses, sync] = await Promise.all([
       dependencies.rules.list(),
-      dependencies.reconciler.reconcile(),
+      dependencies.reconciler.getStatuses(),
       dependencies.sync.get(),
     ]);
     response.json({ rules, statuses, sync });
   });
-  api.get("/catalog", async (_request, response) => response.json(await dependencies.catalog.getCatalog()));
+  api.get("/catalog", async (_request, response) => {
+    const [catalog, rules] = await Promise.all([
+      dependencies.catalog.getCatalog(),
+      dependencies.rules.list(),
+    ]);
+    const configured = new Map<string, string>();
+    for (const rule of rules) {
+      for (const target of rule.targets) {
+        if (target.kind === "service") configured.set(target.id, rule.id);
+      }
+    }
+    response.json({
+      ...catalog,
+      services: catalog.services.map((service) => ({
+        ...service,
+        ...(configured.has(service.id)
+          ? { configuredRuleId: configured.get(service.id) }
+          : {}),
+      })),
+    });
+  });
   api.get("/rules", async (_request, response) => response.json({ rules: await dependencies.rules.list() }));
   api.get("/rules/:id", async (request, response) => {
     const rule = await dependencies.rules.getById(request.params.id as string);
@@ -206,29 +235,46 @@ export function createApp(dependencies: AppDependencies) {
     await dependencies.reconciler.reconcile();
     response.status(201).json({ rule });
   });
+  api.post(
+    "/rules/bulk",
+    bulkRuleLimiter,
+    requireCsrf,
+    async (request: AuthenticatedRequest, response) => {
+      const input = parseBulkServiceRuleInput(request.body);
+      const catalog = await dependencies.catalog.getCatalog();
+      const byId = new Map(catalog.services.map((service) => [service.id, service]));
+      const missing = input.serviceIds.filter((id) => !byId.has(id));
+      if (missing.length > 0) {
+        throw new Error(`Serviços não encontrados: ${missing.join(", ")}`);
+      }
+      const rules = await dependencies.rules.createMany(
+        input.serviceIds.map((id) => ({
+          name: byId.get(id)!.name,
+          enabled: input.enabled,
+          scheduleEnabled: input.scheduleEnabled,
+          quotaEnabled: input.quotaEnabled,
+          targets: [{ kind: "service" as const, id }],
+          days: input.days,
+        })),
+        request.user!.id,
+      );
+      await dependencies.reconciler.reconcile();
+      response.status(201).json({ rules });
+    },
+  );
   api.put("/rules/:id", requireCsrf, async (request: AuthenticatedRequest, response) => {
     const id = request.params.id as string;
     const existing = await dependencies.rules.getById(id);
     if (!existing) return response.status(404).json({ error: "Regra não encontrada" });
-    const input = parseRuleInput(request.body);
-    const requested = new Set(input.targets.map((target) => `${target.kind}:${target.id}`));
-    const removed = existing.targets.filter((target) => !requested.has(`${target.kind}:${target.id}`));
-    if (removed.length) await dependencies.reconciler.releaseTargets(removed);
-    let rule;
-    try {
-      rule = await dependencies.rules.update(id, input, request.user!.id);
-    } catch (error) {
-      await dependencies.reconciler.reconcile();
-      throw error;
-    }
+    const rule = await dependencies.rules.update(id, request.body, request.user!.id);
     await dependencies.reconciler.reconcile();
     response.json({ rule });
   });
   api.delete("/rules/:id", requireCsrf, async (request: AuthenticatedRequest, response) => {
     const rule = await dependencies.rules.getById(request.params.id as string);
     if (!rule) return response.status(404).json({ error: "Regra não encontrada" });
-    await dependencies.reconciler.releaseTargets(rule.targets);
     await dependencies.rules.remove(rule.id, request.user!.id);
+    await dependencies.reconciler.reconcile();
     return response.status(204).end();
   });
   api.post("/rules/:id/override", requireCsrf, async (request: AuthenticatedRequest, response) => {

@@ -35,6 +35,10 @@ beforeEach(async () => {
 function makeApp(
   releaseTargets = vi.fn().mockResolvedValue(undefined),
   getUser = vi.fn().mockResolvedValue({ id: adminId, email: "admin@example.com" }),
+  reconcilerOverrides: {
+    getStatuses?: ReturnType<typeof vi.fn>;
+    reconcile?: ReturnType<typeof vi.fn>;
+  } = {},
 ) {
   const rules = new RuleRepository(pool);
   const usage = new UsageRepository(pool);
@@ -63,9 +67,33 @@ function makeApp(
     rules,
     usage,
     sync,
-    catalog: { getCatalog: vi.fn().mockResolvedValue({ services: [], categories: [] }) },
+    catalog: {
+      getCatalog: vi.fn().mockResolvedValue({
+        services: [
+          {
+            id: "youtube",
+            name: "YouTube",
+            domains: ["youtube.com"],
+            group: "streaming",
+            iconKey: "youtube",
+          },
+          {
+            id: "netflix",
+            name: "Netflix",
+            domains: ["netflix.com"],
+            group: "streaming",
+            iconKey: "netflix",
+          },
+        ],
+        categories: [],
+        sourceCommit: "test",
+        refreshedAt: new Date(),
+        source: "database",
+      }),
+    },
     reconciler: {
-      reconcile: vi.fn().mockResolvedValue([]),
+      getStatuses: reconcilerOverrides.getStatuses ?? vi.fn().mockResolvedValue([]),
+      reconcile: reconcilerOverrides.reconcile ?? vi.fn().mockResolvedValue([]),
       releaseTargets,
     },
     nextDns: { getProfile: vi.fn().mockResolvedValue({ id: "profile" }) },
@@ -104,6 +132,69 @@ describe("HTTP app security and API", () => {
       .send(baseRule)
       .expect(201);
     expect(response.body.rule).toEqual(expect.objectContaining({ name: "YouTube" }));
+  });
+
+  test("creates independent service rules through the protected bulk endpoint", async () => {
+    const app = makeApp();
+    const response = await request(app)
+      .post("/api/rules/bulk")
+      .set("Cookie", "pc_access=access-token; pc_csrf=csrf-token")
+      .set("x-csrf-token", "csrf-token")
+      .send({
+        serviceIds: ["youtube", "netflix"],
+        enabled: true,
+        scheduleEnabled: true,
+        quotaEnabled: false,
+        days: baseRule.days,
+      })
+      .expect(201);
+
+    expect(response.body.rules).toHaveLength(2);
+    expect(
+      response.body.rules.map((rule: { targets: Array<{ id: string }> }) => rule.targets[0]?.id),
+    ).toEqual(["youtube", "netflix"]);
+    expect(response.body.rules.every((rule: { targets: unknown[] }) => rule.targets.length === 1)).toBe(
+      true,
+    );
+  });
+
+  test("rejects a bulk write without CSRF", async () => {
+    await request(makeApp())
+      .post("/api/rules/bulk")
+      .set("Cookie", "pc_access=access-token; pc_csrf=csrf-token")
+      .send({ serviceIds: ["youtube"] })
+      .expect(403);
+  });
+
+  test("serves dashboard state without running reconciliation", async () => {
+    const getStatuses = vi.fn().mockResolvedValue([]);
+    const reconcile = vi.fn().mockResolvedValue([]);
+    const app = makeApp(undefined, undefined, { getStatuses, reconcile });
+
+    await request(app)
+      .get("/api/dashboard")
+      .set("Cookie", "pc_access=access-token")
+      .expect(200);
+
+    expect(getStatuses).toHaveBeenCalledTimes(1);
+    expect(reconcile).not.toHaveBeenCalled();
+  });
+
+  test("marks catalog services that already have a rule", async () => {
+    const app = makeApp();
+    await new RuleRepository(pool).create(baseRule, adminId);
+
+    const response = await request(app)
+      .get("/api/catalog")
+      .set("Cookie", "pc_access=access-token")
+      .expect(200);
+
+    expect(
+      response.body.services.find((service: { id: string }) => service.id === "youtube"),
+    ).toEqual(expect.objectContaining({ configuredRuleId: expect.any(String) }));
+    expect(
+      response.body.services.find((service: { id: string }) => service.id === "netflix"),
+    ).not.toHaveProperty("configuredRuleId");
   });
 
   test("requires an authenticated administrator for private endpoints", async () => {
@@ -184,7 +275,7 @@ describe("HTTP app security and API", () => {
     expect(JSON.stringify(response.body)).not.toMatch(/profile|key|secret|credential/i);
   });
 
-  test("releases a removed target while updating a rule", async () => {
+  test("queues a removed target after updating a rule", async () => {
     const releaseTargets = vi.fn().mockResolvedValue(undefined);
     const app = makeApp(releaseTargets);
     const repository = new RuleRepository(pool);
@@ -199,8 +290,9 @@ describe("HTTP app security and API", () => {
 
     const loaded = await repository.getById(rule.id);
     expect(loaded?.targets).toEqual([expect.objectContaining({ id: "videos.example.com" })]);
-    expect(releaseTargets).toHaveBeenCalledWith([
-      expect.objectContaining({ kind: "service", id: "youtube" }),
-    ]);
+    expect(releaseTargets).not.toHaveBeenCalled();
+    expect(
+      await repository.listPendingTargetReleases(new Date("2030-08-25T12:00:00Z")),
+    ).toEqual([expect.objectContaining({ kind: "service", externalId: "youtube" })]);
   });
 });
