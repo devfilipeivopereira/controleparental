@@ -85,13 +85,16 @@ export class NextDnsLogIngestor {
   }
 
   async run(signal: AbortSignal): Promise<void> {
+    let retryDelayMs = 5_000;
     while (!signal.aborted) {
       try {
         await this.backfill();
         await this.consumeStreamOnce(signal);
+        retryDelayMs = 5_000;
       } catch {
         if (!signal.aborted) {
-          await new Promise((resolve) => setTimeout(resolve, 5_000));
+          await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+          retryDelayMs = Math.min(retryDelayMs * 2, 5 * 60_000);
         }
       }
     }

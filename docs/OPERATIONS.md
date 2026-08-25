@@ -22,6 +22,8 @@ docker stats --no-stream
 
 Os logs da aplicação não devem conter chaves, senhas ou tokens. O driver `json-file` limita cada arquivo a 10 MiB e mantém três arquivos.
 
+O healthcheck encerra explicitamente após a resposta, aceita até 15 segundos sob o limite de CPU e usa `restart_policy.condition=any`. Assim, uma task que o Swarm encerre após ficar unhealthy é recriada mesmo quando o processo Node conclui o desligamento com código `0`.
+
 ## Estados de sincronização
 
 - `initializing`: ainda não houve backfill concluído nem falha confirmada;
@@ -35,6 +37,8 @@ Regras apenas de horário continuam sendo avaliadas normalmente durante falha de
 O coletor retoma do último evento persistido menos cinco minutos. O intervalo sobreposto é intencional e seguro porque cada evento recebe fingerprint SHA-256 e inserção idempotente. Depois do backfill, o stream SSE usa o último `stream.id` conhecido.
 
 Em uma instalação nova sem regras, o primeiro backfill cobre somente cinco minutos. A paginação encerra na primeira página vazia, ainda que o NextDNS retorne outro cursor. Não use sincronização manual repetitiva: em operação normal, a conexão SSE persistente recebe os novos eventos sem polling.
+
+Falhas consecutivas de backfill ou SSE usam backoff exponencial de 5 segundos até o máximo de cinco minutos. Uma resposta `429` não causa reconexões agressivas; o atraso volta a cinco segundos somente depois de um ciclo completo sem falha.
 
 ## Retenção
 

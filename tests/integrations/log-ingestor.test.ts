@@ -8,6 +8,68 @@ import { UsageRepository } from "../../src/db/usage-repository.js";
 import { NextDnsLogIngestor, type NextDnsLogSource } from "../../src/worker/log-ingestor.js";
 
 describe("NextDnsLogIngestor", () => {
+  test("backs off exponentially after consecutive stream failures", async () => {
+    const state = {
+      lastEventId: null,
+      lastEventAt: null,
+      lastSuccessAt: null,
+      state: "initializing" as const,
+      lastError: null,
+      degradedSince: null,
+      updatedAt: new Date(),
+    };
+    const rules = { list: vi.fn(async () => []) } as unknown as RuleRepository;
+    const usage = {} as UsageRepository;
+    const sync = {
+      get: vi.fn(async () => state),
+      markHealthy: vi.fn(async (input: { lastEventId: string | null; lastEventAt: Date | null }) => {
+        state.lastEventId = input.lastEventId;
+        state.lastEventAt = input.lastEventAt;
+      }),
+      markDegraded: vi.fn(async () => undefined),
+    } as unknown as SyncRepository;
+    let streamAttempts = 0;
+    const source: NextDnsLogSource = {
+      async getLogsPage() {
+        return { events: [], nextCursor: null, streamId: "stream-backoff" };
+      },
+      async *streamLogs() {
+        streamAttempts += 1;
+        throw new Error("HTTP 429");
+      },
+    };
+    const ingestor = new NextDnsLogIngestor({
+      source,
+      ruleRepository: rules,
+      usageRepository: usage,
+      syncRepository: sync,
+      getServiceDomains: async () => new Map(),
+      timezone: "America/Sao_Paulo",
+    });
+    const controller = new AbortController();
+    vi.useFakeTimers();
+
+    try {
+      const running = ingestor.run(controller.signal);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(streamAttempts).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(streamAttempts).toBe(2);
+
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(streamAttempts).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(streamAttempts).toBe(3);
+
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await running;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test("uses only the recovery window when a new installation has no rules", async () => {
     const database = newDb();
     const adapter = database.adapters.createPg();

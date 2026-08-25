@@ -70,7 +70,7 @@ O procedimento completo e os critérios de validação estão em [docs/DEPLOYMEN
 5. Exporte `ADMIN_USER_ID`, `NEXTDNS_PROFILE_ID` e `APP_IMAGE`; construa a imagem e implante:
 
    ```sh
-   docker build -t nextdns-parental-control:0.1.6 .
+   docker build -t nextdns-parental-control:0.1.8 .
    docker stack deploy -c deploy/stack.yml nextdns-parental
    ```
 
