@@ -37,6 +37,30 @@ beforeEach(async () => {
 });
 
 describe("PolicyReconciler", () => {
+  test("calculates dashboard statuses without contacting NextDNS", async () => {
+    await rules.create(input, "11111111-1111-4111-8111-111111111111");
+    const setTargetState = vi.fn().mockResolvedValue(false);
+    const reconciler = new PolicyReconciler({
+      ruleRepository: rules,
+      usageRepository: usage,
+      syncRepository: sync,
+      nextDns: { setTargetState },
+      timezone: "America/Sao_Paulo",
+      logFailureGraceMinutes: 30,
+    });
+    const method = (
+      reconciler as unknown as {
+        getStatuses?: (now: Date) => Promise<Array<{ appliedState: string }>>;
+      }
+    ).getStatuses;
+    expect(method).toBeTypeOf("function");
+
+    const statuses = await method!.call(reconciler, new Date("2026-08-24T15:01:00Z"));
+
+    expect(statuses[0]).toEqual(expect.objectContaining({ appliedState: "pending" }));
+    expect(setTargetState).not.toHaveBeenCalled();
+  });
+
   test("applies a quota block and reports the dashboard status", async () => {
     const rule = await rules.create(input, "11111111-1111-4111-8111-111111111111");
     await sync.markHealthy({ lastEventId: "stream", lastEventAt: new Date("2026-08-24T15:00:00Z") });
@@ -158,5 +182,65 @@ describe("PolicyReconciler", () => {
     expect(removeCreatedDomain).toHaveBeenCalledWith("example.com");
     expect(setTargetState).not.toHaveBeenCalled();
     expect((await rules.getById(rule.id))?.targets[0]?.createdByPanel).toBe(false);
+  });
+
+  test("retries a queued target release without losing it on failure", async () => {
+    const rule = await rules.create(input, "11111111-1111-4111-8111-111111111111");
+    await rules.remove(rule.id, "11111111-1111-4111-8111-111111111111");
+    const setTargetState = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValue(false);
+    const reconciler = new PolicyReconciler({
+      ruleRepository: rules,
+      usageRepository: usage,
+      syncRepository: sync,
+      nextDns: { setTargetState },
+      timezone: "America/Sao_Paulo",
+      logFailureGraceMinutes: 30,
+    });
+    const now = new Date();
+
+    await reconciler.reconcile(now);
+
+    const afterFailure = await rules.listPendingTargetReleases(
+      new Date(now.getTime() + 10 * 60_000),
+    );
+    expect(afterFailure).toEqual([
+      expect.objectContaining({ externalId: "youtube", attempts: 1, lastError: "offline" }),
+    ]);
+    await reconciler.reconcile(new Date(now.getTime() + 10 * 60_000));
+    expect(
+      await rules.listPendingTargetReleases(new Date(now.getTime() + 20 * 60_000)),
+    ).toEqual([]);
+    expect(setTargetState).toHaveBeenCalledTimes(2);
+  });
+
+  test("checks drift after six hours or when a manual sync forces it", async () => {
+    const rule = await rules.create(
+      { ...input, quotaEnabled: false, days: input.days.map((day) => ({ ...day, quotaMinutes: null })) },
+      "11111111-1111-4111-8111-111111111111",
+    );
+    await rules.markTargetApplied(rule.targets[0]!.recordId, false, false);
+    const setTargetStateDetailed = vi.fn().mockResolvedValue({ changed: false, created: false });
+    const reconciler = new PolicyReconciler({
+      ruleRepository: rules,
+      usageRepository: usage,
+      syncRepository: sync,
+      nextDns: { setTargetState: vi.fn().mockResolvedValue(false), setTargetStateDetailed },
+      timezone: "America/Sao_Paulo",
+      logFailureGraceMinutes: 30,
+    });
+    const oneHourLater = new Date(Date.now() + 60 * 60_000);
+
+    await reconciler.reconcile(oneHourLater);
+    expect(setTargetStateDetailed).not.toHaveBeenCalled();
+    await (
+      reconciler.reconcile as unknown as (
+        now: Date,
+        options: { forceDrift: boolean },
+      ) => Promise<unknown>
+    )(oneHourLater, { forceDrift: true });
+    expect(setTargetStateDetailed).toHaveBeenCalledTimes(1);
   });
 });

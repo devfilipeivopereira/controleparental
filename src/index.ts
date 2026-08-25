@@ -62,7 +62,7 @@ async function main(): Promise<void> {
     if (!manualSync) {
       manualSync = (async () => {
         await ingestor.backfill();
-        await reconciler.reconcile();
+        await reconciler.reconcile(new Date(), { forceDrift: true });
       })().finally(() => {
         manualSync = null;
       });

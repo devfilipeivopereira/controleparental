@@ -1,4 +1,8 @@
-import type { RuleRepository, RuleTargetRecord } from "../db/rule-repository.js";
+import type {
+  RuleRecord,
+  RuleRepository,
+  RuleTargetRecord,
+} from "../db/rule-repository.js";
 import type { SyncHealth, SyncRepository } from "../db/sync-repository.js";
 import type { UsageRepository } from "../db/usage-repository.js";
 import { evaluatePolicy, type PolicyReason } from "../domain/policy-engine.js";
@@ -32,55 +36,39 @@ export interface RuleStatus {
   usedMinutes: number;
   limitMinutes: number | null;
   nextTransitionAt: Date | null;
-  appliedState: "allowed" | "blocked" | "error";
+  appliedState: "allowed" | "blocked" | "pending" | "error";
   syncHealth: SyncHealth;
 }
 
+interface EvaluatedRule {
+  rule: RuleRecord;
+  desiredActive: boolean;
+  status: RuleStatus;
+}
+
 export class PolicyReconciler {
-  private static readonly DRIFT_CHECK_INTERVAL_MS = 15 * 60_000;
+  private static readonly DRIFT_CHECK_INTERVAL_MS = 6 * 60 * 60_000;
 
   constructor(private readonly options: PolicyReconcilerOptions) {}
 
-  async reconcile(now = new Date()): Promise<RuleStatus[]> {
-    const [rules, sync] = await Promise.all([
-      this.options.ruleRepository.list(),
-      this.options.syncRepository.get(),
-    ]);
-    const local = getLocalTimeParts(now, this.options.timezone);
-    const logsUnavailableSince =
-      sync.state === "degraded" ? (sync.degradedSince ?? sync.updatedAt) : null;
-    const statuses: RuleStatus[] = [];
+  async getStatuses(now = new Date()): Promise<RuleStatus[]> {
+    return (await this.evaluateRules(now)).map((context) => context.status);
+  }
 
-    for (const rule of rules) {
-      const usedMinutes = await this.options.usageRepository.countUsageMinutes(rule.id, local.localDate);
-      const quotaByWeekday = Object.fromEntries(
-        rule.days.map((day) => [day.weekday, day.quotaMinutes ?? 0]),
-      );
-      const windows = rule.days.flatMap((day) =>
-        day.windows.flatMap((window) =>
-          expandWeeklyWindow({ weekday: day.weekday, start: window.start, end: window.end }),
-        ),
-      );
-      const decision = evaluatePolicy({
-        rule: {
-          enabled: rule.enabled,
-          scheduleEnabled: rule.scheduleEnabled,
-          quotaEnabled: rule.quotaEnabled,
-          windows,
-          quotaByWeekday,
-        },
-        now,
-        timezone: this.options.timezone,
-        usedMinutes,
-        logsUnavailableSince,
-        logFailureGraceMinutes: this.options.logFailureGraceMinutes,
-        override: rule.override,
-      });
+  async reconcile(
+    now = new Date(),
+    options: { forceDrift?: boolean } = {},
+  ): Promise<RuleStatus[]> {
+    await this.releasePendingTargets(now);
+    const contexts = await this.evaluateRules(now);
 
-      let appliedState: RuleStatus["appliedState"] = decision.blocked ? "blocked" : "allowed";
-      for (const target of rule.targets) {
+    for (const context of contexts) {
+      let appliedState: RuleStatus["appliedState"] = context.desiredActive
+        ? "blocked"
+        : "allowed";
+      for (const target of context.rule.targets) {
         if (
-          !rule.enabled &&
+          !context.rule.enabled &&
           target.kind === "domain" &&
           target.createdByPanel &&
           this.options.nextDns.removeCreatedDomain
@@ -108,22 +96,30 @@ export class PolicyReconciler {
 
         const lastAppliedAt = target.lastAppliedAt?.getTime() ?? null;
         const checkedRecently =
+          !options.forceDrift &&
           lastAppliedAt !== null &&
-          Math.max(0, now.getTime() - lastAppliedAt) < PolicyReconciler.DRIFT_CHECK_INTERVAL_MS;
-        const alreadyApplied = target.lastAppliedActive === decision.blocked;
+          Math.max(0, now.getTime() - lastAppliedAt) <
+            PolicyReconciler.DRIFT_CHECK_INTERVAL_MS;
+        const alreadyApplied = target.lastAppliedActive === context.desiredActive;
         if (alreadyApplied && checkedRecently && !target.lastError) continue;
 
         try {
           const managedTarget = { kind: target.kind, id: target.id };
           const result = this.options.nextDns.setTargetStateDetailed
-            ? await this.options.nextDns.setTargetStateDetailed(managedTarget, decision.blocked)
+            ? await this.options.nextDns.setTargetStateDetailed(
+                managedTarget,
+                context.desiredActive,
+              )
             : {
-                changed: await this.options.nextDns.setTargetState(managedTarget, decision.blocked),
+                changed: await this.options.nextDns.setTargetState(
+                  managedTarget,
+                  context.desiredActive,
+                ),
                 created: target.lastAppliedActive === null,
               };
           await this.options.ruleRepository.markTargetApplied(
             target.recordId,
-            decision.blocked,
+            context.desiredActive,
             target.createdByPanel || (result.changed && result.created),
           );
         } catch (error) {
@@ -136,9 +132,60 @@ export class PolicyReconciler {
           );
         }
       }
+      context.status.appliedState = appliedState;
+    }
+
+    return contexts.map((context) => context.status);
+  }
+
+  private async evaluateRules(now: Date): Promise<EvaluatedRule[]> {
+    const [rules, sync] = await Promise.all([
+      this.options.ruleRepository.list(),
+      this.options.syncRepository.get(),
+    ]);
+    const local = getLocalTimeParts(now, this.options.timezone);
+    const logsUnavailableSince =
+      sync.state === "degraded" ? (sync.degradedSince ?? sync.updatedAt) : null;
+    const contexts: EvaluatedRule[] = [];
+
+    for (const rule of rules) {
+      const usedMinutes = await this.options.usageRepository.countUsageMinutes(rule.id, local.localDate);
+      const quotaByWeekday = Object.fromEntries(
+        rule.days.map((day) => [day.weekday, day.quotaMinutes ?? 0]),
+      );
+      const windows = rule.days.flatMap((day) =>
+        day.windows.flatMap((window) =>
+          expandWeeklyWindow({ weekday: day.weekday, start: window.start, end: window.end }),
+        ),
+      );
+      const decision = evaluatePolicy({
+        rule: {
+          enabled: rule.enabled,
+          scheduleEnabled: rule.scheduleEnabled,
+          quotaEnabled: rule.quotaEnabled,
+          windows,
+          quotaByWeekday,
+        },
+        now,
+        timezone: this.options.timezone,
+        usedMinutes,
+        logsUnavailableSince,
+        logFailureGraceMinutes: this.options.logFailureGraceMinutes,
+        override: rule.override,
+      });
 
       const day = rule.days.find((candidate) => candidate.weekday === local.weekday);
-      statuses.push({
+      const desiredActive = decision.blocked;
+      const appliedState: RuleStatus["appliedState"] = rule.targets.some(
+        (target) => target.lastError,
+      )
+        ? "error"
+        : rule.targets.every((target) => target.lastAppliedActive === desiredActive)
+          ? desiredActive
+            ? "blocked"
+            : "allowed"
+          : "pending";
+      const status: RuleStatus = {
         ruleId: rule.id,
         name: rule.name,
         decision: decision.blocked ? "blocked" : "allowed",
@@ -155,9 +202,38 @@ export class PolicyReconciler {
         ),
         appliedState,
         syncHealth: sync.state,
-      });
+      };
+      contexts.push({ rule, desiredActive, status });
     }
-    return statuses;
+    return contexts;
+  }
+
+  private async releasePendingTargets(now: Date): Promise<void> {
+    const releases = await this.options.ruleRepository.listPendingTargetReleases(now);
+    for (const release of releases) {
+      try {
+        if (
+          release.kind === "domain" &&
+          release.createdByPanel &&
+          this.options.nextDns.removeCreatedDomain
+        ) {
+          await this.options.nextDns.removeCreatedDomain(release.externalId);
+        } else {
+          await this.options.nextDns.setTargetState(
+            { kind: release.kind, id: release.externalId },
+            false,
+          );
+        }
+        await this.options.ruleRepository.completeTargetRelease(release.id);
+      } catch (error) {
+        const delayMinutes = Math.min(360, 2 ** Math.min(release.attempts, 8));
+        await this.options.ruleRepository.failTargetRelease(
+          release.id,
+          error,
+          new Date(now.getTime() + delayMinutes * 60_000),
+        );
+      }
+    }
   }
 
   private nextTransition(
