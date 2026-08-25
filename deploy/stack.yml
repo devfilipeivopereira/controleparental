@@ -2,7 +2,7 @@ version: "3.9"
 
 services:
   app:
-    image: ${APP_IMAGE:-nextdns-parental-control:0.1.8}
+    image: ${APP_IMAGE:-nextdns-parental-control:0.1.9}
     read_only: true
     networks:
       - FilipeNet

@@ -5,13 +5,16 @@ Painel privado para agenda exata e cota diária estimada por atividade DNS. A ap
 ## Funcionalidades
 
 - Regras para serviços conhecidos, categorias NextDNS e domínios personalizados.
+- Catálogo visual com os 43 serviços oficiais atuais, busca, filtros e logotipos locais.
+- Seleção de vários serviços com criação de uma regra e uma cota independentes para cada um.
 - Várias janelas por dia, inclusive intervalos que atravessam a meia-noite.
 - Cotas diárias diferentes para cada dia da semana.
+- Edição completa de serviço, agenda e cota; salvar uma edição cancela a exceção temporária anterior.
 - Exceções de liberação ou bloqueio por 15, 30, 60 minutos ou até um horário.
 - Histórico das consultas DNS relacionadas aos alvos controlados.
 - Auditoria de login, regras, exceções e sincronizações manuais.
 - Coleta paginada e contínua dos logs NextDNS com checkpoint e deduplicação.
-- Interface responsiva em português, protegida por um único administrador Supabase.
+- Interface mobile-first em português, validada em larguras de 320 e 375 pixels e protegida por um único administrador Supabase.
 
 ## Documentação
 
@@ -38,6 +41,8 @@ npm ci
 npm test
 npm run typecheck
 npm run build
+npm run catalog:update
+npm run icons:update
 npx playwright install chromium
 npm run test:e2e
 ```
@@ -70,7 +75,7 @@ O procedimento completo e os critérios de validação estão em [docs/DEPLOYMEN
 5. Exporte `ADMIN_USER_ID`, `NEXTDNS_PROFILE_ID` e `APP_IMAGE`; construa a imagem e implante:
 
    ```sh
-   docker build -t nextdns-parental-control:0.1.8 .
+   docker build -t nextdns-parental-control:0.1.9 .
    docker stack deploy -c deploy/stack.yml nextdns-parental
    ```
 
@@ -84,7 +89,7 @@ O serviço não publica portas e se conecta somente à rede externa `FilipeNet`.
 - Valide liberação temporária e reinicie a task pelo Portainer para confirmar checkpoint/backfill.
 - Confirme com `docker service ls`, `docker service ps`, `/health` e `ss -lntup` que serviços existentes seguem saudáveis e nenhuma nova porta foi publicada.
 
-O coletor economiza chamadas mantendo uma única conexão SSE. Em uma instalação sem regras e sem checkpoint, consulta apenas os cinco minutos anteriores; a paginação termina ao receber uma página vazia, mesmo que a API beta ainda devolva outro cursor.
+O coletor economiza chamadas mantendo uma única conexão SSE. Em uma instalação sem regras e sem checkpoint, consulta apenas os cinco minutos anteriores; a paginação termina ao receber uma página vazia, mesmo que a API beta ainda devolva outro cursor. O dashboard calcula estados apenas com dados locais, atualiza no máximo uma vez por minuto quando a aba está visível e não consulta o NextDNS. A reconciliação só escreve em transições/divergências e faz a verificação remota de drift a cada seis horas.
 
 ## Backup e restauração
 

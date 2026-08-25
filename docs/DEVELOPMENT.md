@@ -33,6 +33,8 @@ npm run dev
 | `npm run test:e2e` | Executa o fluxo administrativo em Chromium |
 | `npm run preview:mock` | Serve a interface compilada com integrações falsas locais |
 | `npm run migrate` | Aplica migrações no banco configurado |
+| `npm run catalog:update` | Atualiza o snapshot oficial versionado de serviços |
+| `npm run icons:update` | Regenera os SVGs locais e o aviso de terceiros |
 
 Antes do E2E local, execute `npm run build`, pois o preview serve `dist/web`.
 
@@ -44,7 +46,8 @@ Antes do E2E local, execute `npm run build`, pois o preview serve `dist/web`.
 - autenticação: UUID não autorizado, refresh e logout;
 - HTTP: cookies, CSRF, rate limit, validação, overrides e ausência de segredos;
 - worker: precedência, tolerância de logs, drift e propriedade de denylist;
-- E2E: login, renovação de sessão, criação de regra, bloqueio temporário, histórico, auditoria e dashboard.
+- E2E: login, renovação de sessão, criação individual e em lote, bloqueio temporário, edição que cancela override, múltiplas janelas, cota persistida, histórico, auditoria e dashboard.
+- mobile: catálogo, dashboard, navegação inferior e ausência de overflow em 320×720 e 375×812.
 
 ## CI
 

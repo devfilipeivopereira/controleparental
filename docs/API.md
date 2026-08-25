@@ -35,9 +35,11 @@ Somente o usuário cujo UUID é igual a `ADMIN_USER_ID` é aceito, mesmo que out
 | Método | Rota | Descrição |
 | --- | --- | --- |
 | `GET` | `/api/dashboard` | Regras, estados calculados e saúde da sincronização |
-| `GET` | `/api/catalog` | Serviços e categorias disponíveis |
+| `GET` | `/api/catalog` | Serviços, categorias, grupos, ícones e regra já configurada |
 
 Cada estado do dashboard contém decisão, motivo, uso, limite, próxima transição, estado aplicado e saúde da sincronização.
+
+Cada serviço do catálogo contém `id`, `name`, `domains`, `group`, `iconKey` e aliases opcionais. Quando já existe uma regra individual, `configuredRuleId` aponta para a edição dessa regra. Os ícones são empacotados no frontend; esta rota não busca imagens externas.
 
 ## Regras
 
@@ -46,6 +48,7 @@ Cada estado do dashboard contém decisão, motivo, uso, limite, próxima transi�
 | `GET` | `/api/rules` | Lista as regras |
 | `GET` | `/api/rules/:id` | Busca uma regra |
 | `POST` | `/api/rules` | Cria uma regra |
+| `POST` | `/api/rules/bulk` | Cria até 50 regras individuais usando uma configuração comum |
 | `PUT` | `/api/rules/:id` | Substitui a configuração da regra |
 | `DELETE` | `/api/rules/:id` | Libera os alvos e exclui a regra |
 
@@ -79,6 +82,31 @@ Tipos de alvo:
 - `service`: identificador do catálogo NextDNS;
 - `category`: categoria ampla; não pode ser usada com cota;
 - `domain`: domínio normalizado, incluindo seus subdomínios.
+
+Criação individual em lote:
+
+```json
+{
+  "serviceIds": ["youtube", "netflix"],
+  "enabled": true,
+  "scheduleEnabled": true,
+  "quotaEnabled": true,
+  "days": [
+    {
+      "weekday": 1,
+      "quotaMinutes": 90,
+      "windows": [
+        { "start": "08:00", "end": "10:00" },
+        { "start": "18:00", "end": "20:30" }
+      ]
+    }
+  ]
+}
+```
+
+O array `days` também deve conter os sete dias. A operação é transacional: se qualquer serviço já estiver em outra regra, nenhuma regra do lote é criada. Cada item recebe seus próprios uso, cota, estado e auditoria. O endpoint tem limite de 20 lotes por 15 minutos.
+
+Ao atualizar uma regra com `PUT`, a exceção temporária existente é cancelada na mesma transação. Alvos removidos entram em uma fila durável de liberação e são reconciliados sem antecipar a alteração no NextDNS.
 
 ## Exceções
 

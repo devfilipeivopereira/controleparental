@@ -24,7 +24,7 @@ flowchart LR
 O backend e o frontend são entregues em um único container. O Express serve os arquivos compilados do React e expõe a API. Dois processos lógicos em segundo plano compartilham a mesma instância:
 
 - coletor: faz backfill desde o checkpoint menos cinco minutos, percorre cursores até a primeira página vazia e mantém uma única conexão SSE;
-- reconciliador: reavalia as regras a cada minuto e verifica divergências no NextDNS a cada 15 minutos.
+- reconciliador: reavalia as regras a cada minuto e verifica divergências no NextDNS a cada seis horas.
 
 Sem checkpoint e sem regras ativas, o coletor não percorre o dia inteiro: começa em `agora - 5 minutos` e não carrega o catálogo de serviços. Essa inicialização reduz chamadas inúteis e evita seguir indefinidamente cursores retornados pela API beta após o fim dos dados.
 
@@ -54,6 +54,7 @@ As tabelas principais são:
 - `sync_state`: checkpoint, saúde e início da degradação dos logs;
 - `audit_events`: trilha administrativa;
 - `catalog_snapshot`: último catálogo oficial validado.
+- `pending_target_releases`: fila durável de alvos retirados por edição ou exclusão.
 
 Um índice único em `(kind, external_id)` impede que um alvo pertença a mais de uma regra.
 
@@ -85,4 +86,15 @@ Respostas HTTP 200 com `{errors:[...]}` são tratadas como falha. Somente HTTP 4
 
 ## Catálogo de serviços
 
-O catálogo é atualizado semanalmente a partir do repositório oficial [`nextdns/services`](https://github.com/nextdns/services). Um snapshot só substitui o anterior quando é válido e não vazio. Em caso de falha, o sistema usa o último snapshot PostgreSQL ou o conjunto mínimo embutido na aplicação.
+O catálogo é atualizado semanalmente a partir do repositório oficial [`nextdns/services`](https://github.com/nextdns/services). Antes de baixar a árvore completa, o worker compara o commit remoto com o snapshot atual. Um snapshot só substitui o anterior quando é válido e não vazio. Em caso de falha, o sistema usa o último snapshot PostgreSQL ou o snapshot completo com 43 serviços embutido na aplicação.
+
+Os metadados de grupo, nome, aliases e chave de ícone ficam versionados. Os caminhos SVG derivados de Simple Icons são gerados no build de manutenção e entregues localmente, sem chamadas a CDNs ou APIs de logotipo.
+
+## Economia de solicitações
+
+- `GET /api/dashboard` usa apenas PostgreSQL e o motor local de políticas; não reconcilia nem chama NextDNS.
+- A interface atualiza o dashboard a cada 60 segundos somente enquanto a aba está visível.
+- O worker mantém uma única conexão SSE e usa checkpoint com sobreposição de cinco minutos e deduplicação.
+- Escritas remotas ocorrem apenas em transições, liberações pendentes ou divergência confirmada.
+- A leitura de drift ocorre a cada seis horas; “Sincronizar agora” força a verificação quando solicitada pelo administrador.
+- O catálogo consulta o GitHub semanalmente e reutiliza o último snapshot validado.
