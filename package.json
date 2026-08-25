@@ -18,7 +18,8 @@
     "test:e2e": "playwright test",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "migrate": "tsx scripts/migrate.ts",
-    "catalog:update": "tsx scripts/update-bundled-catalog.ts"
+    "catalog:update": "tsx scripts/update-bundled-catalog.ts",
+    "icons:update": "tsx scripts/update-service-icons.ts"
   },
   "dependencies": {
     "cookie-parser": "^1.4.7",
@@ -45,6 +46,7 @@
     "concurrently": "^9.2.1",
     "jsdom": "^27.0.0",
     "pg-mem": "^3.0.14",
+    "simple-icons": "^11.15.0",
     "supertest": "^7.1.4",
     "tsx": "^4.20.5",
     "typescript": "^5.9.2",

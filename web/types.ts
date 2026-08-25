@@ -7,9 +7,22 @@ export interface Rule {
 export interface RuleStatus {
   ruleId: string; name: string; decision: "allowed" | "blocked"; reason: string;
   usedMinutes: number; limitMinutes: number | null; nextTransitionAt: string | null;
-  appliedState: string; syncHealth: string;
+  appliedState: "allowed" | "blocked" | "pending" | "error"; syncHealth: string;
+}
+export type ServiceGroup = "social" | "gaming" | "streaming" | "messaging" | "shopping" | "other";
+export interface CatalogService {
+  id: string;
+  name: string;
+  domains: string[];
+  group: ServiceGroup;
+  iconKey: string;
+  aliases?: string[];
+  configuredRuleId?: string;
 }
 export interface Catalog {
-  services: Array<{ id: string; name: string; domains: string[] }>;
+  services: CatalogService[];
   categories: Array<{ id: string; name: string }>;
+  sourceCommit?: string | null;
+  refreshedAt?: string;
+  source?: "github" | "database" | "bundled";
 }
