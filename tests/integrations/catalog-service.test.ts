@@ -26,7 +26,13 @@ describe("CatalogService", () => {
     const second = await service.getCatalog(false);
 
     expect(first.services).toEqual([
-      { id: "youtube", name: "Youtube", domains: ["googlevideo.com", "youtube.com"] },
+      {
+        id: "youtube",
+        name: "YouTube",
+        domains: ["googlevideo.com", "youtube.com"],
+        group: "streaming",
+        iconKey: "youtube",
+      },
     ]);
     expect(first.sourceCommit).toBe("commit-42");
     expect(second.sourceCommit).toBe("commit-42");
@@ -45,7 +51,49 @@ describe("CatalogService", () => {
     });
 
     const catalog = await service.getCatalog(true);
+    expect(catalog.services).toHaveLength(43);
     expect(catalog.services.map((item) => item.id)).toContain("youtube");
     expect(catalog.categories.map((item) => item.id)).toContain("gaming");
+    expect(catalog.services).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "chatgpt", name: "ChatGPT", group: "other" }),
+        expect.objectContaining({
+          id: "leagueoflegends",
+          name: "League of Legends",
+          group: "gaming",
+        }),
+        expect.objectContaining({ id: "youtube", name: "YouTube", group: "streaming" }),
+      ]),
+    );
+  });
+
+  test("checks only the tree when the stored source commit is unchanged", async () => {
+    const database = newDb();
+    const adapter = database.adapters.createPg();
+    const pool = new adapter.Pool() as Pool;
+    await runMigrations(pool);
+    await pool.query(
+      `INSERT INTO parental_control.catalog_snapshot
+        (singleton, source_commit, payload, refreshed_at)
+       VALUES (TRUE, $1, $2::jsonb, $3)`,
+      [
+        "same-sha",
+        JSON.stringify({
+          services: [{ id: "youtube", name: "Youtube", domains: ["youtube.com"] }],
+          categories: [],
+        }),
+        new Date(0),
+      ],
+    );
+    const fetcher = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ sha: "same-sha", tree: [] }), { status: 200 }),
+    );
+    const catalog = await new CatalogService({ pool, fetcher, refreshHours: 0 }).getCatalog();
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(catalog.services[0]).toEqual(
+      expect.objectContaining({ name: "YouTube", group: "streaming" }),
+    );
   });
 });

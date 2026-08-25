@@ -1,11 +1,19 @@
 import type { Pool } from "pg";
 
 import { normalizeDomain } from "../domain/domain-matcher.js";
+import bundledSnapshot from "./nextdns-services.snapshot.json" with { type: "json" };
+import {
+  presentationForService,
+  type ServiceGroup,
+} from "./service-metadata.js";
 
 export interface CatalogServiceItem {
   id: string;
   name: string;
   domains: string[];
+  group: ServiceGroup;
+  iconKey: string;
+  aliases?: string[];
 }
 
 export interface CatalogCategory {
@@ -45,35 +53,24 @@ const CATEGORIES: CatalogCategory[] = [
   { id: "video-streaming", name: "Streaming de vídeo" },
 ];
 
-const BUNDLED_SERVICES: CatalogServiceItem[] = [
-  { id: "youtube", name: "Youtube", domains: ["googlevideo.com", "youtube.com", "ytimg.com"] },
-  { id: "netflix", name: "Netflix", domains: ["netflix.com", "nflxvideo.net"] },
-  { id: "tiktok", name: "Tiktok", domains: ["tiktok.com", "tiktokcdn.com"] },
-  { id: "instagram", name: "Instagram", domains: ["cdninstagram.com", "instagram.com"] },
-  { id: "facebook", name: "Facebook", domains: ["facebook.com", "fbcdn.net"] },
-  { id: "roblox", name: "Roblox", domains: ["rbxcdn.com", "roblox.com"] },
-  { id: "fortnite", name: "Fortnite", domains: ["epicgames.com", "fortnite.com"] },
-  { id: "steam", name: "Steam", domains: ["steamcommunity.com", "steampowered.com"] },
-  { id: "twitch", name: "Twitch", domains: ["twitch.tv", "ttvnw.net"] },
-  { id: "spotify", name: "Spotify", domains: ["scdn.co", "spotify.com"] },
-  { id: "disneyplus", name: "Disney Plus", domains: ["disneyplus.com", "dssott.com"] },
-  { id: "primevideo", name: "Prime Video", domains: ["aiv-cdn.net", "primevideo.com"] },
-  { id: "xboxlive", name: "Xbox Live", domains: ["xbox.com", "xboxlive.com"] },
-  {
-    id: "playstation-network",
-    name: "Playstation Network",
-    domains: ["playstation.com", "playstation.net"],
-  },
-  { id: "discord", name: "Discord", domains: ["discord.com", "discordapp.com"] },
-  { id: "whatsapp", name: "Whatsapp", domains: ["whatsapp.com", "whatsapp.net"] },
-];
+interface BundledSnapshot {
+  sourceCommit: string;
+  services: Array<{ id: string; domains: string[] }>;
+}
 
-function humanize(id: string): string {
-  return id
-    .split(/[-_]/)
-    .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
+function decorateService(service: {
+  id: string;
+  domains: string[];
+}): CatalogServiceItem {
+  const presentation = presentationForService(service.id);
+  return {
+    id: service.id,
+    name: presentation.name,
+    domains: service.domains,
+    group: presentation.group,
+    iconKey: presentation.iconKey,
+    ...(presentation.aliases ? { aliases: presentation.aliases } : {}),
+  };
 }
 
 function parseDomains(contents: string): string[] {
@@ -88,10 +85,11 @@ function parseDomains(contents: string): string[] {
 }
 
 function bundledCatalog(): Catalog {
+  const snapshot = bundledSnapshot as BundledSnapshot;
   return {
-    services: BUNDLED_SERVICES,
+    services: snapshot.services.map(decorateService),
     categories: CATEGORIES,
-    sourceCommit: null,
+    sourceCommit: snapshot.sourceCommit,
     refreshedAt: new Date(0),
     source: "bundled",
   };
@@ -117,13 +115,13 @@ export class CatalogService {
     }
 
     try {
-      return await this.refreshFromGithub();
+      return await this.refreshFromGithub(stored);
     } catch {
       return stored ?? bundledCatalog();
     }
   }
 
-  private async refreshFromGithub(): Promise<Catalog> {
+  private async refreshFromGithub(stored: Catalog | null): Promise<Catalog> {
     const treeResponse = await this.fetcher(TREE_URL, {
       headers: { Accept: "application/vnd.github+json", "User-Agent": "nextdns-parental-control" },
     });
@@ -132,6 +130,16 @@ export class CatalogService {
     }
 
     const tree = (await treeResponse.json()) as GithubTreeResponse;
+    if (stored && tree.sha && stored.sourceCommit === tree.sha) {
+      const refreshedAt = new Date();
+      await this.pool.query(
+        `UPDATE parental_control.catalog_snapshot
+         SET refreshed_at = $1
+         WHERE singleton = TRUE`,
+        [refreshedAt],
+      );
+      return { ...stored, refreshedAt, source: "database" };
+    }
     const paths = (tree.tree ?? [])
       .filter((item) => item.type === "blob" && /^services\/[^/]+$/.test(item.path ?? ""))
       .map((item) => item.path as string)
@@ -150,7 +158,7 @@ export class CatalogService {
         const domains = parseDomains(await response.text());
         if (domains.length === 0) return null;
         const id = path.slice("services/".length);
-        return { id, name: humanize(id), domains };
+        return decorateService({ id, domains });
       }),
     );
 
@@ -180,7 +188,12 @@ export class CatalogService {
   private async readStored(): Promise<Catalog | null> {
     const result = await this.pool.query<{
       source_commit: string | null;
-      payload: { services: CatalogServiceItem[]; categories: CatalogCategory[] } | string;
+      payload:
+        | {
+            services: Array<Partial<CatalogServiceItem> & { id?: unknown; domains?: unknown }>;
+            categories: CatalogCategory[];
+          }
+        | string;
       refreshed_at: Date | string;
     }>(
       `SELECT source_commit, payload, refreshed_at
@@ -190,12 +203,37 @@ export class CatalogService {
 
     const row = result.rows[0];
     if (!row) return null;
-    const payload = typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload;
+    const payload = (typeof row.payload === "string" ? JSON.parse(row.payload) : row.payload) as {
+      services?: unknown;
+      categories?: unknown;
+    };
     if (!Array.isArray(payload.services) || !Array.isArray(payload.categories)) return null;
+    const services = payload.services
+      .filter(
+        (service: unknown): service is { id: string; domains: string[] } =>
+          typeof service === "object" &&
+          service !== null &&
+          "id" in service &&
+          "domains" in service &&
+          typeof service.id === "string" &&
+          Array.isArray(service.domains) &&
+          service.domains.every((domain: unknown) => typeof domain === "string"),
+      )
+      .map((service) => decorateService({ id: service.id, domains: service.domains }));
+    if (services.length === 0) return null;
+    const categories = payload.categories.filter(
+      (category: unknown): category is CatalogCategory =>
+        typeof category === "object" &&
+        category !== null &&
+        "id" in category &&
+        "name" in category &&
+        typeof category.id === "string" &&
+        typeof category.name === "string",
+    );
 
     return {
-      services: payload.services,
-      categories: payload.categories,
+      services,
+      categories: categories.length > 0 ? categories : CATEGORIES,
       sourceCommit: row.source_commit,
       refreshedAt: new Date(row.refreshed_at),
       source: "database",
