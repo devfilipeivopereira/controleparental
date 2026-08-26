@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 import { SERVICE_PRESENTATION } from "../src/integrations/service-metadata.js";
+import { sanitizeServiceDomains } from "../src/domain/service-domain-policy.js";
 
 interface GithubTree {
   sha?: string;
@@ -32,14 +33,7 @@ const services = await Promise.all(
       `https://raw.githubusercontent.com/nextdns/services/main/${path}`,
     );
     if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
-    const domains = [
-      ...new Set(
-        (await response.text())
-          .split(/\r?\n/)
-          .map((line) => line.trim().toLowerCase())
-          .filter((line) => line.length > 0 && !line.startsWith("#")),
-      ),
-    ].sort();
+    const domains = sanitizeServiceDomains((await response.text()).split(/\r?\n/));
     if (domains.length === 0) throw new Error(`${path}: sem domínios`);
     return { id: path.slice("services/".length), domains };
   }),

@@ -71,7 +71,7 @@ const SUPPLEMENTAL_DOMAINS: Readonly<Record<string, readonly string[]>> = {
   ],
 };
 
-function normalizeAndSort(domains: readonly string[]): string[] {
+export function sanitizeServiceDomains(domains: readonly string[]): string[] {
   const normalized = domains.flatMap((domain) => {
     const withoutComment = domain.replace(/\s+#.*$/, "").trim();
     if (!withoutComment) return [];
@@ -92,10 +92,10 @@ export function buildServiceDomainPolicy(
   serviceId: string,
   officialDomains: readonly string[],
 ): ServiceDomainPolicy {
-  const official = normalizeAndSort(officialDomains);
+  const official = sanitizeServiceDomains(officialDomains);
   const officialSet = new Set(official);
-  const supplemental = normalizeAndSort(supplementalDomainsForService(serviceId));
-  const domains = normalizeAndSort([...official, ...supplemental]);
+  const supplemental = sanitizeServiceDomains(supplementalDomainsForService(serviceId));
+  const domains = sanitizeServiceDomains([...official, ...supplemental]);
   const blockingDomains = domains.filter(
     (candidate) =>
       !domains.some(

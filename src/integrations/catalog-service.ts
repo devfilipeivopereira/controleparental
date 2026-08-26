@@ -1,6 +1,10 @@
 import type { Pool } from "pg";
 
-import { normalizeDomain } from "../domain/domain-matcher.js";
+import {
+  buildServiceDomainPolicy,
+  sanitizeServiceDomains,
+  type ServiceBlockingDomain,
+} from "../domain/service-domain-policy.js";
 import bundledSnapshot from "./nextdns-services.snapshot.json" with { type: "json" };
 import {
   presentationForService,
@@ -11,6 +15,10 @@ export interface CatalogServiceItem {
   id: string;
   name: string;
   domains: string[];
+  blockingDomains: string[];
+  blockingEntries: ServiceBlockingDomain[];
+  blockingDomainCount: number;
+  protectionMode: "broad";
   group: ServiceGroup;
   iconKey: string;
   aliases?: string[];
@@ -63,10 +71,15 @@ function decorateService(service: {
   domains: string[];
 }): CatalogServiceItem {
   const presentation = presentationForService(service.id);
+  const policy = buildServiceDomainPolicy(service.id, service.domains);
   return {
     id: service.id,
     name: presentation.name,
-    domains: service.domains,
+    domains: policy.domains,
+    blockingDomains: policy.blockingDomains,
+    blockingEntries: policy.blockingEntries,
+    blockingDomainCount: policy.blockingDomains.length,
+    protectionMode: "broad",
     group: presentation.group,
     iconKey: presentation.iconKey,
     ...(presentation.aliases ? { aliases: presentation.aliases } : {}),
@@ -74,14 +87,7 @@ function decorateService(service: {
 }
 
 function parseDomains(contents: string): string[] {
-  const domains = contents
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !line.startsWith("#"))
-    .map((line) => normalizeDomain(line))
-    .filter((domain): domain is string => Boolean(domain));
-
-  return [...new Set(domains)].sort();
+  return sanitizeServiceDomains(contents.split(/\r?\n/));
 }
 
 function bundledCatalog(): Catalog {

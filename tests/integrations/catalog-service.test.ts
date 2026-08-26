@@ -26,14 +26,29 @@ describe("CatalogService", () => {
     const second = await service.getCatalog(false);
 
     expect(first.services).toEqual([
-      {
+      expect.objectContaining({
         id: "youtube",
         name: "YouTube",
-        domains: ["googlevideo.com", "youtube.com"],
+        domains: expect.arrayContaining([
+          "ggpht.com",
+          "googlevideo.com",
+          "youtube.com",
+          "youtubei.googleapis.com",
+        ]),
+        blockingDomains: expect.arrayContaining([
+          "ggpht.com",
+          "googlevideo.com",
+          "youtube.com",
+          "youtubei.googleapis.com",
+        ]),
+        protectionMode: "broad",
         group: "streaming",
         iconKey: "youtube",
-      },
+      }),
     ]);
+    expect(first.services[0]?.blockingDomainCount).toBe(
+      first.services[0]?.blockingDomains.length,
+    );
     expect(first.sourceCommit).toBe("commit-42");
     expect(second.sourceCommit).toBe("commit-42");
     expect(fetcher).toHaveBeenCalledTimes(2);
@@ -93,7 +108,30 @@ describe("CatalogService", () => {
 
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(catalog.services[0]).toEqual(
-      expect.objectContaining({ name: "YouTube", group: "streaming" }),
+      expect.objectContaining({
+        name: "YouTube",
+        group: "streaming",
+        protectionMode: "broad",
+      }),
     );
+  });
+
+  test("sanitizes official inline comments before storing a refreshed catalog", async () => {
+    const database = newDb();
+    const adapter = database.adapters.createPg();
+    const pool = new adapter.Pool() as Pool;
+    await runMigrations(pool);
+    const fetcher = vi.fn(async (url: string | URL | Request) =>
+      String(url).includes("git/trees")
+        ? new Response(
+            JSON.stringify({ sha: "telegram-sha", tree: [{ type: "blob", path: "services/telegram" }] }),
+            { status: 200 },
+          )
+        : new Response("nicegram.app # https://github.com/nextdns/services/issues/1\ntelegram.org\n"),
+    );
+
+    const catalog = await new CatalogService({ pool, fetcher }).getCatalog(true);
+
+    expect(catalog.services[0]?.domains).toEqual(["nicegram.app", "telegram.org"]);
   });
 });

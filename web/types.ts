@@ -14,6 +14,10 @@ export interface CatalogService {
   id: string;
   name: string;
   domains: string[];
+  blockingDomains: string[];
+  blockingEntries: Array<{ domain: string; source: "official" | "supplemental" }>;
+  blockingDomainCount: number;
+  protectionMode: "broad";
   group: ServiceGroup;
   iconKey: string;
   aliases?: string[];
