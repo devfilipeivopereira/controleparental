@@ -249,6 +249,55 @@ describe("PolicyReconciler", () => {
     );
   });
 
+  test("removes panel-created broad domains while a service rule is disabled", async () => {
+    const rule = await rules.create(
+      {
+        ...input,
+        enabled: false,
+        quotaEnabled: false,
+        days: input.days.map((day) => ({ ...day, quotaMinutes: null })),
+      },
+      "11111111-1111-4111-8111-111111111111",
+    );
+    const targetId = rule.targets[0]!.recordId;
+    await serviceDomains.replaceClaims(targetId, "youtube", [
+      { domain: "youtube.com", source: "official" },
+    ]);
+    await serviceDomains.markApplied("youtube.com", true, true);
+    const syncTargetStates = vi.fn(async (requests: ManagedTargetStateRequest[]) =>
+      successfulBatch(requests),
+    );
+    const reconciler = new PolicyReconciler({
+      ruleRepository: rules,
+      usageRepository: usage,
+      syncRepository: sync,
+      serviceDomains,
+      getServiceDomains: async () =>
+        new Map([
+          ["youtube", [{ domain: "youtube.com", source: "official" as const }]],
+        ]),
+      nextDns: { setTargetState: vi.fn().mockResolvedValue(false), syncTargetStates },
+      timezone: "America/Sao_Paulo",
+      logFailureGraceMinutes: 30,
+    });
+
+    await reconciler.reconcile(new Date("2026-08-24T15:01:00Z"));
+
+    expect(syncTargetStates).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        { kind: "domain", id: "youtube.com", active: false, remove: true },
+      ]),
+    );
+    expect(await serviceDomains.listEntries()).toEqual([
+      expect.objectContaining({
+        domain: "youtube.com",
+        targetIds: [targetId],
+        createdByPanel: false,
+        lastAppliedActive: false,
+      }),
+    ]);
+  });
+
   test("calculates dashboard statuses without contacting NextDNS", async () => {
     await rules.create(input, "11111111-1111-4111-8111-111111111111");
     const setTargetState = vi.fn().mockResolvedValue(false);

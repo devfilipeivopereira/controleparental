@@ -51,13 +51,13 @@ export class ServiceDomainRepository {
       }
 
       for (const [domain, source] of desired) {
-        await client.query(
-          `INSERT INTO parental_control.managed_service_domains (domain)
-           VALUES ($1)
-           ON CONFLICT (domain) DO NOTHING`,
-          [domain],
-        );
         if (!currentByDomain.has(domain)) {
+          await client.query(
+            `INSERT INTO parental_control.managed_service_domains (domain)
+             VALUES ($1)
+             ON CONFLICT (domain) DO NOTHING`,
+            [domain],
+          );
           await client.query(
             `INSERT INTO parental_control.service_domain_claims
               (target_id, service_id, domain, source)

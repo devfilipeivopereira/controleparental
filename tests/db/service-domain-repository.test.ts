@@ -1,6 +1,6 @@
 import { newDb } from "pg-mem";
 import type { Pool } from "pg";
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { runMigrations } from "../../src/db/migrations.js";
 import { RuleRepository } from "../../src/db/rule-repository.js";
@@ -124,5 +124,31 @@ describe("ServiceDomainRepository", () => {
     await rules.remove(rule.id, adminId);
     await expect(domains.removeLocalEntry("youtube.com")).resolves.toBe(true);
     expect(await domains.listEntries()).toEqual([]);
+  });
+
+  test("does not write when an unchanged claim set is synchronized again", async () => {
+    const rule = await createServiceRule("YouTube", "youtube");
+    const targetId = rule.targets[0]!.recordId;
+    const claims = [
+      { domain: "youtube.com", source: "official" as const },
+      { domain: "ggpht.com", source: "supplemental" as const },
+    ];
+    await domains.replaceClaims(targetId, "youtube", claims);
+    const originalConnect = pool.connect.bind(pool);
+    let writes = 0;
+    vi.spyOn(pool, "connect").mockImplementation(async () => {
+      const client = await originalConnect();
+      const originalQuery = client.query.bind(client);
+      client.query = ((...args: Parameters<typeof client.query>) => {
+        const sql = typeof args[0] === "string" ? args[0] : args[0].text;
+        if (/^\s*(INSERT|UPDATE|DELETE)/i.test(sql)) writes += 1;
+        return originalQuery(...args);
+      }) as typeof client.query;
+      return client;
+    });
+
+    await domains.replaceClaims(targetId, "youtube", claims);
+
+    expect(writes).toBe(0);
   });
 });

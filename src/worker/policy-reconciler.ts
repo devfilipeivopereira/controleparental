@@ -165,10 +165,12 @@ export class PolicyReconciler {
     const serviceDomains = this.options.serviceDomains!;
     const catalogDomains = await this.options.getServiceDomains!();
     const desiredByTargetId = new Map<string, boolean>();
+    const enabledByTargetId = new Map<string, boolean>();
 
     for (const context of contexts) {
       for (const target of context.rule.targets) {
         desiredByTargetId.set(target.recordId, context.desiredActive);
+        enabledByTargetId.set(target.recordId, context.rule.enabled);
         if (target.kind !== "service") continue;
         const domains = catalogDomains.get(target.id);
         if (!domains || domains.length === 0) {
@@ -229,6 +231,9 @@ export class PolicyReconciler {
         (targetId) => desiredByTargetId.get(targetId) === true,
       );
       const orphan = entry.targetIds.length === 0;
+      const claimedByEnabledRule = entry.targetIds.some(
+        (targetId) => enabledByTargetId.get(targetId) === true,
+      );
       const due = orphan || this.isDueForCheck(
         entry.lastAppliedActive,
         entry.lastAppliedAt,
@@ -246,7 +251,9 @@ export class PolicyReconciler {
           kind: "domain",
           id: entry.domain,
           active: desiredActive,
-          ...(orphan && entry.createdByPanel ? { remove: true } : {}),
+          ...((orphan || !claimedByEnabledRule) && entry.createdByPanel
+            ? { remove: true }
+            : {}),
         },
       });
     }
@@ -301,6 +308,8 @@ export class PolicyReconciler {
         operation.entry.domain,
         appliedRequest.active,
         operation.entry.createdByPanel || (result.changed && result.created),
+        null,
+        Boolean(appliedRequest.remove && (result.removed || !result.changed)),
       );
     }
 
