@@ -10,6 +10,7 @@ test("seleciona vários serviços e abre a configuração individual", async ({ 
   const search = page.getByPlaceholder("Buscar serviço");
   await expect(search).toBeVisible();
   await search.fill("WhatsApp");
+  await expect(page.getByText("Proteção ampla · 2 domínios")).toBeVisible();
   await page.getByRole("button", { name: "Selecionar WhatsApp" }).click();
   await search.fill("Prime Video");
   await page.getByRole("button", { name: "Selecionar Prime Video" }).click();

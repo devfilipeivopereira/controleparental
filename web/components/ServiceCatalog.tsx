@@ -90,6 +90,12 @@ export function ServiceCatalog({
               <span className="service-card-copy">
                 <strong>{service.name}</strong>
                 <small>{configured ? "Já configurado" : selected ? "Selecionado" : "Disponível"}</small>
+                <small
+                  className="service-protection"
+                  aria-label={`Proteção ampla, ${service.blockingDomainCount} domínios`}
+                >
+                  Proteção ampla · {service.blockingDomainCount} domínios
+                </small>
               </span>
               <span className="service-card-action" aria-hidden="true">
                 {configured ? "Editar" : selected ? "✓" : "+"}
