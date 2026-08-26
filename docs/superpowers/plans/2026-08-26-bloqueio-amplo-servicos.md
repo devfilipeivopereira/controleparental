@@ -65,7 +65,8 @@ test.each(["instagram", "facebook", "youtube", "playstation-network"])(
 
 - [ ] **Step 2: Run the test and verify RED**
 
-Run: `npm test -- tests/domain/service-domain-policy.test.ts`  
+Run: `npm test -- tests/domain/service-domain-policy.test.ts`
+
 Expected: FAIL because `service-domain-policy.ts` does not exist.
 
 - [ ] **Step 3: Implement the policy module**
@@ -89,7 +90,8 @@ export function buildServiceDomainPolicy(serviceId: string, officialDomains: str
 
 - [ ] **Step 4: Run the test and verify GREEN**
 
-Run: `npm test -- tests/domain/service-domain-policy.test.ts`  
+Run: `npm test -- tests/domain/service-domain-policy.test.ts`
+
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -117,7 +119,8 @@ expect(youtube?.blockingDomainCount).toBe(youtube?.blockingDomains.length);
 
 - [ ] **Step 2: Run the test and verify RED**
 
-Run: `npm test -- tests/integrations/catalog-service.test.ts`  
+Run: `npm test -- tests/integrations/catalog-service.test.ts`
+
 Expected: FAIL because the catalog has no broad blocking metadata.
 
 - [ ] **Step 3: Decorate every official service**
@@ -141,7 +144,8 @@ Extend the server and browser `CatalogServiceItem` types with `blockingDomains`,
 
 - [ ] **Step 4: Run focused tests**
 
-Run: `npm test -- tests/integrations/catalog-service.test.ts tests/web/service-catalog.test.ts`  
+Run: `npm test -- tests/integrations/catalog-service.test.ts tests/web/service-catalog.test.ts`
+
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -184,7 +188,8 @@ Add a second target claiming the same domain and assert both target IDs are reta
 
 - [ ] **Step 2: Run the test and verify RED**
 
-Run: `npm test -- tests/db/service-domain-repository.test.ts`  
+Run: `npm test -- tests/db/service-domain-repository.test.ts`
+
 Expected: FAIL because migration 004 and repository are absent.
 
 - [ ] **Step 3: Add the additive migration**
@@ -237,7 +242,8 @@ getCoverageState(targetId: string, desiredActive: boolean): Promise<"complete" |
 
 - [ ] **Step 5: Run repository tests**
 
-Run: `npm test -- tests/db/service-domain-repository.test.ts tests/db/rule-repository.test.ts`  
+Run: `npm test -- tests/db/service-domain-repository.test.ts tests/db/rule-repository.test.ts`
+
 Expected: PASS, including cascade after rule deletion.
 
 - [ ] **Step 6: Commit**
@@ -270,7 +276,8 @@ Add a case where one write returns `{errors:[...]}` and the next item still comp
 
 - [ ] **Step 2: Run the test and verify RED**
 
-Run: `npm test -- tests/integrations/nextdns-client.test.ts`  
+Run: `npm test -- tests/integrations/nextdns-client.test.ts`
+
 Expected: FAIL because `syncTargetStates` is absent.
 
 - [ ] **Step 3: Implement grouped reconciliation**
@@ -299,7 +306,8 @@ Group requests by `kind`, call each collection endpoint once, use the observed s
 
 - [ ] **Step 4: Run integration tests**
 
-Run: `npm test -- tests/integrations/nextdns-client.test.ts`  
+Run: `npm test -- tests/integrations/nextdns-client.test.ts`
+
 Expected: PASS with one collection read per kind.
 
 - [ ] **Step 5: Commit**
@@ -336,7 +344,8 @@ Also assert that two targets sharing a domain produce one active domain request;
 
 - [ ] **Step 2: Run the test and verify RED**
 
-Run: `npm test -- tests/worker/policy-reconciler.test.ts`  
+Run: `npm test -- tests/worker/policy-reconciler.test.ts`
+
 Expected: FAIL because the reconciler does not expand services.
 
 - [ ] **Step 3: Implement the aggregate cycle**
@@ -358,7 +367,8 @@ Instantiate `ServiceDomainRepository(pool)` in `src/index.ts`. Inject a provider
 
 - [ ] **Step 5: Run worker and HTTP tests**
 
-Run: `npm test -- tests/worker/policy-reconciler.test.ts tests/http/app.test.ts tests/integrations/log-ingestor.test.ts`  
+Run: `npm test -- tests/worker/policy-reconciler.test.ts tests/http/app.test.ts tests/integrations/log-ingestor.test.ts`
+
 Expected: PASS.
 
 - [ ] **Step 6: Commit**
@@ -382,7 +392,8 @@ Render a service with `blockingDomainCount: 9` and `protectionMode: "broad"`, th
 
 - [ ] **Step 2: Run the test and verify RED**
 
-Run: `npm test -- tests/web/service-catalog.test.ts`  
+Run: `npm test -- tests/web/service-catalog.test.ts`
+
 Expected: FAIL because the indicator is not rendered.
 
 - [ ] **Step 3: Add compact mobile-first metadata**
@@ -399,8 +410,10 @@ Add wrapping and a subdued green label in `main.css`; at `max-width:600px`, keep
 
 - [ ] **Step 4: Run web and E2E tests**
 
-Run: `npm test -- tests/web/service-catalog.test.ts tests/web/service-icons.test.ts`  
-Run: `npm run test:e2e -- tests/e2e/service-rule-editor.spec.ts`  
+Run: `npm test -- tests/web/service-catalog.test.ts tests/web/service-icons.test.ts`
+
+Run: `npm run test:e2e -- tests/e2e/service-rule-editor.spec.ts`
+
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -436,15 +449,20 @@ Document the two-layer behavior, weekly snapshot, ownership, shared-domain warni
 
 - [ ] **Step 2: Run the full local pipeline**
 
-Run: `npm run typecheck`  
-Run: `npm test`  
-Run: `npm run build`  
+Run: `npm run typecheck`
+
+Run: `npm test`
+
+Run: `npm run build`
+
 Expected: all commands exit 0; all Vitest files pass.
 
 - [ ] **Step 3: Build and smoke-test the image**
 
-Run: `docker build -t nextdns-parental-control:service-domain-enforcement .`  
-Run: `docker run --rm --entrypoint node nextdns-parental-control:service-domain-enforcement -e "Promise.all([import('./dist/server/http/app.js'),import('./dist/server/integrations/nextdns-client.js')]).then(()=>console.log('image-smoke-ok'))"`  
+Run: `docker build -t nextdns-parental-control:service-domain-enforcement .`
+
+Run: `docker run --rm --entrypoint node nextdns-parental-control:service-domain-enforcement -e "Promise.all([import('./dist/server/http/app.js'),import('./dist/server/integrations/nextdns-client.js')]).then(()=>console.log('image-smoke-ok'))"`
+
 Expected: image builds and prints `image-smoke-ok` without secrets.
 
 - [ ] **Step 4: Commit documentation and version**
