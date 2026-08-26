@@ -1,3 +1,4 @@
+import React from "react";
 import { initialsForService, resolveServiceIcon } from "../service-icons";
 import type { CatalogService } from "../types";
 
