@@ -166,11 +166,23 @@ export class PolicyReconciler {
     const catalogDomains = await this.options.getServiceDomains!();
     const desiredByTargetId = new Map<string, boolean>();
     const enabledByTargetId = new Map<string, boolean>();
+    const directDomainClaims = new Map<
+      string,
+      Array<{ desiredActive: boolean; enabled: boolean }>
+    >();
 
     for (const context of contexts) {
       for (const target of context.rule.targets) {
         desiredByTargetId.set(target.recordId, context.desiredActive);
         enabledByTargetId.set(target.recordId, context.rule.enabled);
+        if (target.kind === "domain") {
+          const claims = directDomainClaims.get(target.id) ?? [];
+          claims.push({
+            desiredActive: context.desiredActive,
+            enabled: context.rule.enabled,
+          });
+          directDomainClaims.set(target.id, claims);
+        }
         if (target.kind !== "service") continue;
         const domains = catalogDomains.get(target.id);
         if (!domains || domains.length === 0) {
@@ -227,14 +239,16 @@ export class PolicyReconciler {
       request: ManagedTargetStateRequest;
     }> = [];
     for (const entry of managedEntries) {
-      const desiredActive = entry.targetIds.some(
-        (targetId) => desiredByTargetId.get(targetId) === true,
-      );
-      const orphan = entry.targetIds.length === 0;
-      const claimedByEnabledRule = entry.targetIds.some(
-        (targetId) => enabledByTargetId.get(targetId) === true,
-      );
-      const due = orphan || this.isDueForCheck(
+      const directClaims = directDomainClaims.get(entry.domain) ?? [];
+      const desiredActive =
+        entry.targetIds.some((targetId) => desiredByTargetId.get(targetId) === true) ||
+        directClaims.some((claim) => claim.desiredActive);
+      const orphan = entry.targetIds.length === 0 && directClaims.length === 0;
+      const claimedByEnabledRule =
+        entry.targetIds.some((targetId) => enabledByTargetId.get(targetId) === true) ||
+        directClaims.some((claim) => claim.enabled);
+      const shouldRemove = (orphan || !claimedByEnabledRule) && entry.createdByPanel;
+      const due = shouldRemove || orphan || this.isDueForCheck(
         entry.lastAppliedActive,
         entry.lastAppliedAt,
         entry.lastError,
@@ -251,9 +265,7 @@ export class PolicyReconciler {
           kind: "domain",
           id: entry.domain,
           active: desiredActive,
-          ...((orphan || !claimedByEnabledRule) && entry.createdByPanel
-            ? { remove: true }
-            : {}),
+          ...(shouldRemove ? { remove: true } : {}),
         },
       });
     }
@@ -478,6 +490,17 @@ export class PolicyReconciler {
     const releases = await this.options.ruleRepository.listPendingTargetReleases(now);
     for (const release of releases) {
       try {
+        if (
+          release.kind === "domain" &&
+          this.options.serviceDomains &&
+          await this.options.serviceDomains.hasClaims(release.externalId)
+        ) {
+          if (release.createdByPanel) {
+            await this.options.serviceDomains.adoptOwnership(release.externalId);
+          }
+          await this.options.ruleRepository.completeTargetRelease(release.id);
+          continue;
+        }
         if (
           release.kind === "domain" &&
           release.createdByPanel &&

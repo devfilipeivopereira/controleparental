@@ -151,4 +151,18 @@ describe("ServiceDomainRepository", () => {
 
     expect(writes).toBe(0);
   });
+
+  test("transfers panel ownership to an existing managed service domain", async () => {
+    const rule = await createServiceRule("YouTube", "youtube");
+    await domains.replaceClaims(rule.targets[0]!.recordId, "youtube", [
+      { domain: "youtube.com", source: "official" },
+    ]);
+
+    expect(await domains.hasClaims("youtube.com")).toBe(true);
+    await domains.adoptOwnership("youtube.com");
+
+    expect(await domains.listEntries()).toEqual([
+      expect.objectContaining({ domain: "youtube.com", createdByPanel: true }),
+    ]);
+  });
 });

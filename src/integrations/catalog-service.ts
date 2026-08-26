@@ -155,8 +155,8 @@ export class CatalogService {
       throw new Error("Catálogo oficial vazio");
     }
 
-    const services = await Promise.all(
-      paths.map(async (path): Promise<CatalogServiceItem | null> => {
+    const downloaded = await Promise.all(
+      paths.map(async (path): Promise<{ id: string; domains: string[] } | null> => {
         const response = await this.fetcher(`${RAW_BASE_URL}${path}`);
         if (!response.ok) {
           throw new Error(`Falha ao baixar ${path}: HTTP ${response.status}`);
@@ -164,13 +164,16 @@ export class CatalogService {
         const domains = parseDomains(await response.text());
         if (domains.length === 0) return null;
         const id = path.slice("services/".length);
-        return decorateService({ id, domains });
+        return { id, domains };
       }),
     );
 
     const refreshedAt = new Date();
+    const rawServices = downloaded.filter(
+      (service): service is { id: string; domains: string[] } => service !== null,
+    );
     const catalog: Catalog = {
-      services: services.filter((service): service is CatalogServiceItem => service !== null),
+      services: rawServices.map(decorateService),
       categories: CATEGORIES,
       sourceCommit: tree.sha ?? null,
       refreshedAt,
@@ -185,7 +188,7 @@ export class CatalogService {
          source_commit = EXCLUDED.source_commit,
          payload = EXCLUDED.payload,
          refreshed_at = EXCLUDED.refreshed_at`,
-      [catalog.sourceCommit, JSON.stringify({ services: catalog.services, categories: catalog.categories }), refreshedAt],
+      [catalog.sourceCommit, JSON.stringify({ services: rawServices, categories: catalog.categories }), refreshedAt],
     );
 
     return catalog;

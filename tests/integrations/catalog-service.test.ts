@@ -49,6 +49,14 @@ describe("CatalogService", () => {
     expect(first.services[0]?.blockingDomainCount).toBe(
       first.services[0]?.blockingDomains.length,
     );
+    expect(first.services[0]?.blockingEntries).toContainEqual({
+      domain: "ggpht.com",
+      source: "supplemental",
+    });
+    expect(second.services[0]?.blockingEntries).toContainEqual({
+      domain: "ggpht.com",
+      source: "supplemental",
+    });
     expect(first.sourceCommit).toBe("commit-42");
     expect(second.sourceCommit).toBe("commit-42");
     expect(fetcher).toHaveBeenCalledTimes(2);

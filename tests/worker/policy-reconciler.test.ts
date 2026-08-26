@@ -263,7 +263,7 @@ describe("PolicyReconciler", () => {
     await serviceDomains.replaceClaims(targetId, "youtube", [
       { domain: "youtube.com", source: "official" },
     ]);
-    await serviceDomains.markApplied("youtube.com", true, true);
+    await serviceDomains.markApplied("youtube.com", false, true);
     const syncTargetStates = vi.fn(async (requests: ManagedTargetStateRequest[]) =>
       successfulBatch(requests),
     );
@@ -295,6 +295,127 @@ describe("PolicyReconciler", () => {
         createdByPanel: false,
         lastAppliedActive: false,
       }),
+    ]);
+  });
+
+  test("does not remove an orphaned service domain still required by a custom-domain rule", async () => {
+    const serviceRule = await rules.create(
+      {
+        ...input,
+        quotaEnabled: false,
+        days: input.days.map((day) => ({ ...day, quotaMinutes: null })),
+      },
+      "11111111-1111-4111-8111-111111111111",
+    );
+    const domainRule = await rules.create(
+      {
+        ...input,
+        name: "YouTube por domínio",
+        quotaEnabled: false,
+        targets: [{ kind: "domain" as const, id: "youtube.com" }],
+        days: input.days.map((day) => ({ ...day, quotaMinutes: null })),
+      },
+      "11111111-1111-4111-8111-111111111111",
+    );
+    await rules.setOverride(domainRule.id, {
+      mode: "block",
+      expiresAt: new Date("2026-08-24T16:00:00Z"),
+      createdBy: "11111111-1111-4111-8111-111111111111",
+    });
+    await serviceDomains.replaceClaims(serviceRule.targets[0]!.recordId, "youtube", [
+      { domain: "youtube.com", source: "official" },
+    ]);
+    await serviceDomains.markApplied("youtube.com", true, true);
+    await rules.markTargetApplied(domainRule.targets[0]!.recordId, true, true);
+    await rules.remove(serviceRule.id, "11111111-1111-4111-8111-111111111111");
+    const syncTargetStates = vi.fn(async (requests: ManagedTargetStateRequest[]) =>
+      successfulBatch(requests),
+    );
+    const reconciler = new PolicyReconciler({
+      ruleRepository: rules,
+      usageRepository: usage,
+      syncRepository: sync,
+      serviceDomains,
+      getServiceDomains: async () => new Map(),
+      nextDns: { setTargetState: vi.fn().mockResolvedValue(false), syncTargetStates },
+      timezone: "America/Sao_Paulo",
+      logFailureGraceMinutes: 30,
+    });
+
+    await reconciler.reconcile(new Date("2026-08-24T15:01:00Z"));
+
+    expect(syncTargetStates).not.toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "domain", id: "youtube.com", remove: true }),
+      ]),
+    );
+    expect(await serviceDomains.listEntries()).toEqual([
+      expect.objectContaining({
+        domain: "youtube.com",
+        createdByPanel: true,
+        lastAppliedActive: true,
+      }),
+    ]);
+  });
+
+  test("transfers a queued custom-domain release to a service claim without deleting it", async () => {
+    const serviceRule = await rules.create(
+      {
+        ...input,
+        quotaEnabled: false,
+        days: input.days.map((day) => ({ ...day, quotaMinutes: null })),
+      },
+      "11111111-1111-4111-8111-111111111111",
+    );
+    await rules.setOverride(serviceRule.id, {
+      mode: "block",
+      expiresAt: new Date("2026-08-28T16:00:00Z"),
+      createdBy: "11111111-1111-4111-8111-111111111111",
+    });
+    const domainRule = await rules.create(
+      {
+        ...input,
+        name: "YouTube por domínio",
+        quotaEnabled: false,
+        targets: [{ kind: "domain" as const, id: "youtube.com" }],
+        days: input.days.map((day) => ({ ...day, quotaMinutes: null })),
+      },
+      "11111111-1111-4111-8111-111111111111",
+    );
+    await serviceDomains.replaceClaims(serviceRule.targets[0]!.recordId, "youtube", [
+      { domain: "youtube.com", source: "official" },
+    ]);
+    await serviceDomains.markApplied("youtube.com", true, false);
+    await rules.markTargetApplied(serviceRule.targets[0]!.recordId, true, false);
+    await rules.markTargetApplied(domainRule.targets[0]!.recordId, true, true);
+    await rules.remove(domainRule.id, "11111111-1111-4111-8111-111111111111");
+    const removeCreatedDomain = vi.fn().mockResolvedValue(undefined);
+    const reconciler = new PolicyReconciler({
+      ruleRepository: rules,
+      usageRepository: usage,
+      syncRepository: sync,
+      serviceDomains,
+      getServiceDomains: async () =>
+        new Map([
+          ["youtube", [{ domain: "youtube.com", source: "official" as const }]],
+        ]),
+      nextDns: {
+        setTargetState: vi.fn().mockResolvedValue(false),
+        removeCreatedDomain,
+        syncTargetStates: vi.fn(async (requests: ManagedTargetStateRequest[]) =>
+          successfulBatch(requests),
+        ),
+      },
+      timezone: "America/Sao_Paulo",
+      logFailureGraceMinutes: 30,
+    });
+
+    await reconciler.reconcile(new Date("2026-08-27T15:01:00Z"));
+
+    expect(removeCreatedDomain).not.toHaveBeenCalled();
+    expect(await rules.listPendingTargetReleases(new Date("2030-01-01T00:00:00Z"))).toEqual([]);
+    expect(await serviceDomains.listEntries()).toEqual([
+      expect.objectContaining({ domain: "youtube.com", createdByPanel: true }),
     ]);
   });
 

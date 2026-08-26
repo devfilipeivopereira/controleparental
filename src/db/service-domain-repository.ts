@@ -153,6 +153,28 @@ export class ServiceDomainRepository {
     return removed.rowCount === 1;
   }
 
+  async hasClaims(domain: string): Promise<boolean> {
+    const result = await this.pool.query<{ exists: boolean }>(
+      `SELECT EXISTS (
+         SELECT 1 FROM parental_control.service_domain_claims WHERE domain = $1
+       ) AS exists`,
+      [normalizeDomain(domain)],
+    );
+    return result.rows[0]?.exists === true;
+  }
+
+  async adoptOwnership(domain: string): Promise<void> {
+    await this.pool.query(
+      `UPDATE parental_control.managed_service_domains
+       SET created_by_panel = true
+       WHERE domain = $1
+         AND EXISTS (
+           SELECT 1 FROM parental_control.service_domain_claims WHERE domain = $1
+         )`,
+      [normalizeDomain(domain)],
+    );
+  }
+
   async getCoverageState(
     targetId: string,
     desiredActive: boolean,
