@@ -55,6 +55,8 @@ As tabelas principais são:
 - `audit_events`: trilha administrativa;
 - `catalog_snapshot`: último catálogo oficial validado.
 - `pending_target_releases`: fila durável de alvos retirados por edição ou exclusão.
+- `managed_service_domains`: estado remoto e propriedade de cada entrada derivada da Denylist;
+- `service_domain_claims`: relação entre um alvo de serviço e os domínios que ele exige no snapshot atual.
 
 Um índice único em `(kind, external_id)` impede que um alvo pertença a mais de uma regra.
 
@@ -80,13 +82,19 @@ Janelas noturnas são divididas internamente em dois trechos. Todo cálculo diá
 - categorias: `/parentalControl/categories`;
 - domínios: `/denylist`.
 
-O adaptador usa endpoints filhos e nunca substitui arrays completos. Uma escrita ocorre somente em transição, erro anterior ou verificação periódica de divergência. Entradas de domínio criadas pelo painel são removidas ao desativar/excluir a regra; entradas já existentes são apenas deixadas inativas.
+O adaptador usa endpoints filhos e nunca substitui arrays completos. Para um serviço, a decisão é aplicada em duas camadas: o item nativo em `parentalControl/services` e as entradas efetivas em `denylist`. Uma regra só está completamente aplicada quando as duas camadas atingem o estado desejado.
+
+As reivindicações são agregadas por domínio. Se Facebook e Messenger dependerem do mesmo domínio, uma regra não pode liberá-lo enquanto a outra ainda exigir bloqueio. Ao editar ou excluir um alvo, a chave estrangeira remove sua reivindicação, mas o estado global permanece até o reconciliador desativar ou remover com segurança a entrada órfã.
+
+O cliente lê cada coleção necessária uma vez por lote, calcula todas as diferenças localmente e continua os demais itens quando uma escrita isolada falha. Uma escrita ocorre somente em transição, erro anterior ou verificação periódica de divergência. Entradas derivadas criadas pelo painel são removidas quando ficam órfãs; entradas já existentes são deixadas inativas e nunca são apagadas.
 
 Respostas HTTP 200 com `{errors:[...]}` são tratadas como falha. Somente HTTP 429 e 5xx são repetidos com backoff. A integração permanece isolada porque a API NextDNS é beta.
 
 ## Catálogo de serviços
 
-O catálogo é atualizado semanalmente a partir do repositório oficial [`nextdns/services`](https://github.com/nextdns/services). Antes de baixar a árvore completa, o worker compara o commit remoto com o snapshot atual. Um snapshot só substitui o anterior quando é válido e não vazio. Em caso de falha, o sistema usa o último snapshot PostgreSQL ou o snapshot completo com 43 serviços embutido na aplicação.
+O catálogo é atualizado semanalmente a partir do repositório oficial [`nextdns/services`](https://github.com/nextdns/services), indicado também pelo repositório oficial [`nextdns/metadata`](https://github.com/nextdns/metadata) como fonte dos serviços de parental control. Antes de baixar a árvore completa, o worker compara o commit remoto com o snapshot atual. Um snapshot só substitui o anterior quando é válido e não vazio. Em caso de falha, o sistema usa o último snapshot PostgreSQL ou o snapshot completo com 43 serviços embutido na aplicação.
+
+Cada lista efetiva combina os domínios oficiais e os complementos versionados aprovados para Instagram, Facebook, YouTube e PlayStation Network. Comentários inline e padrões que não são FQDN válidos para a Denylist são descartados. Um subdomínio redundante é consolidado somente quando o pai explícito está na mesma lista; `youtube.googleapis.com`, por exemplo, nunca é ampliado para `googleapis.com`.
 
 Os metadados de grupo, nome, aliases e chave de ícone ficam versionados. Os caminhos SVG derivados de Simple Icons são gerados no build de manutenção e entregues localmente, sem chamadas a CDNs ou APIs de logotipo.
 
@@ -96,5 +104,7 @@ Os metadados de grupo, nome, aliases e chave de ícone ficam versionados. Os cam
 - A interface atualiza o dashboard a cada 60 segundos somente enquanto a aba está visível.
 - O worker mantém uma única conexão SSE e usa checkpoint com sobreposição de cinco minutos e deduplicação.
 - Escritas remotas ocorrem apenas em transições, liberações pendentes ou divergência confirmada.
+- Vários serviços ou domínios em transição compartilham um único `GET` de serviços, categorias ou Denylist por lote.
+- Pais explícitos eliminam escritas redundantes de seus próprios subdomínios sem ampliar a lista para domínios genéricos.
 - A leitura de drift ocorre a cada seis horas; “Sincronizar agora” força a verificação quando solicitada pelo administrador.
 - O catálogo consulta o GitHub semanalmente e reutiliza o último snapshot validado.

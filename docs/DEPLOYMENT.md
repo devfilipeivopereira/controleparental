@@ -64,9 +64,9 @@ docker secret ls --format '{{.Name}}'
 ## Imagem e stack
 
 ```sh
-docker build -t nextdns-parental-control:0.1.9 .
+docker build -t nextdns-parental-control:0.1.10 .
 
-export APP_IMAGE=nextdns-parental-control:0.1.9
+export APP_IMAGE=nextdns-parental-control:0.1.10
 export ADMIN_USER_ID=UUID_DO_ADMIN
 export NEXTDNS_PROFILE_ID=ID_DO_PERFIL
 
@@ -92,6 +92,15 @@ O campo de portas deve ser `null`. Na tela Integração:
 2. confirme `logs.enabled=true` e domínios visíveis;
 3. execute **Sincronizar agora**;
 4. verifique que nenhuma regra ou configuração externa foi modificada.
+
+Depois de atualizar uma instalação existente, valide também a migração aditiva `004_service_domain_enforcement.sql` e confirme que as regras anteriores foram preservadas:
+
+```sh
+docker service logs --since 10m nextdns-parental_app
+curl --fail https://dns.filipeivopereira.com/health
+```
+
+Abra o catálogo e confira o indicador **Proteção ampla**. Em uma regra autorizada para teste, uma transição de bloqueio deve ativar o serviço nativo e os domínios consolidados; a liberação deve manter intactas entradas que já existiam fora do painel.
 
 ## Piloto controlado e opcional
 
@@ -123,4 +132,12 @@ Mantenha pelo menos a imagem anterior no nó:
 docker service rollback nextdns-parental_app
 ```
 
-O Swarm também executa rollback automático quando uma atualização não estabiliza em 45 segundos. As migrações são aditivas; antes de uma reversão que envolva migração destrutiva futura, consulte o procedimento específico da versão.
+O Swarm também executa rollback automático quando uma atualização não estabiliza em 45 segundos. A migração 004 é aditiva e pode permanecer no banco durante rollback para 0.1.9; antes de uma reversão que envolva migração destrutiva futura, consulte o procedimento específico da versão.
+
+## Referências oficiais
+
+- [API NextDNS](https://nextdns.github.io/api/)
+- [Catálogo NextDNS de serviços](https://github.com/nextdns/services)
+- [Docker Swarm](https://docs.docker.com/engine/swarm/)
+- [Roteamento Traefik no Swarm](https://doc.traefik.io/traefik/reference/routing-configuration/other-providers/swarm/)
+- [Supabase Auth](https://supabase.com/docs/guides/auth)

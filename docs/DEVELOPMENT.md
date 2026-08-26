@@ -41,11 +41,11 @@ Antes do E2E local, execute `npm run build`, pois o preview serve `dist/web`.
 ## Estratégia de testes
 
 - domínio: fuso, janelas noturnas, virada do dia, domínios e cotas;
-- persistência: regras completas, unicidade de alvo, deduplicação e retenção;
-- NextDNS: endpoints filhos, paginação, SSE, `200` com erros, 429/5xx e idempotência;
+- persistência: regras completas, unicidade de alvo, deduplicação, retenção, reivindicações compartilhadas e limpeza de domínios órfãos;
+- NextDNS: endpoints filhos, lotes com uma leitura por coleção, paginação, SSE, falhas parciais, `200` com erros, 429/5xx e idempotência;
 - autenticação: UUID não autorizado, refresh e logout;
 - HTTP: cookies, CSRF, rate limit, validação, overrides e ausência de segredos;
-- worker: precedência, tolerância de logs, drift e propriedade de denylist;
+- worker: precedência, tolerância de logs, drift, bloqueio em duas camadas, domínios compartilhados e propriedade de denylist;
 - E2E: login, renovação de sessão, criação individual e em lote, bloqueio temporário, edição que cancela override, múltiplas janelas, cota persistida, histórico, auditoria e dashboard.
 - mobile: catálogo, dashboard, navegação inferior e ausência de overflow em 320×720 e 375×812.
 

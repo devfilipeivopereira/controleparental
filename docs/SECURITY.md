@@ -61,7 +61,9 @@ Migrações rodam em transação e são registradas por nome de arquivo. Dataset
 
 ## Preservação do NextDNS
 
-O painel nunca substitui coleções completas. Antes de escrever, ele lê o estado do alvo. Entradas que já existiam não passam a ser propriedade do painel. A remoção automática se limita a domínios comprovadamente criados pelo sistema.
+O painel nunca substitui coleções completas. Antes de escrever, ele lê cada coleção necessária uma vez e compara todos os alvos do lote. Entradas que já existiam não passam a ser propriedade do painel. A remoção automática se limita a domínios comprovadamente criados pelo sistema e sem reivindicação de outra regra.
+
+O modo amplo bloqueia deliberadamente alguns domínios compartilhados. Essa decisão pode afetar páginas ou aplicativos relacionados, mas não autoriza inferir pais genéricos como `googleapis.com`, CDNs inteiras da Akamai/AWS ou outros domínios que não estejam na fonte oficial ou nos complementos aprovados.
 
 Alterações nas opções globais de log não fazem parte da integração e exigem confirmação humana explícita.
 

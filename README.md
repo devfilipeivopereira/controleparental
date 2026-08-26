@@ -6,6 +6,8 @@ Painel privado para agenda exata e cota diária estimada por atividade DNS. A ap
 
 - Regras para serviços conhecidos, categorias NextDNS e domínios personalizados.
 - Catálogo visual com os 43 serviços oficiais atuais, busca, filtros e logotipos locais.
+- Bloqueio amplo em duas camadas para serviços: controle nativo NextDNS e Denylist com todos os domínios oficiais conhecidos e complementos versionados.
+- Uma leitura por coleção durante a reconciliação e somente escritas divergentes, mesmo quando uma regra cobre dezenas de domínios.
 - Seleção de vários serviços com criação de uma regra e uma cota independentes para cada um.
 - Várias janelas por dia, inclusive intervalos que atravessam a meia-noite.
 - Cotas diárias diferentes para cada dia da semana.
@@ -24,6 +26,21 @@ Painel privado para agenda exata e cota diária estimada por atividade DNS. A ap
 - [Operação, backup e recuperação](docs/OPERATIONS.md)
 - [Modelo de segurança](docs/SECURITY.md)
 - [Desenvolvimento, testes e CI](docs/DEVELOPMENT.md)
+- [Avisos e fontes de dados de terceiros](docs/THIRD_PARTY_NOTICES.md)
+- [Desenho aprovado do bloqueio amplo](docs/superpowers/specs/2026-08-26-bloqueio-amplo-servicos-design.md)
+
+## Links oficiais e do projeto
+
+- Aplicação: [dns.filipeivopereira.com](https://dns.filipeivopereira.com)
+- Código-fonte: [devfilipeivopereira/controleparental](https://github.com/devfilipeivopereira/controleparental)
+- API NextDNS: [nextdns.github.io/api](https://nextdns.github.io/api/)
+- Catálogo de serviços NextDNS: [github.com/nextdns/services](https://github.com/nextdns/services)
+- Metadados de parental control NextDNS: [github.com/nextdns/metadata](https://github.com/nextdns/metadata)
+- Supabase Auth: [supabase.com/docs/guides/auth](https://supabase.com/docs/guides/auth)
+- Docker Swarm: [docs.docker.com/engine/swarm](https://docs.docker.com/engine/swarm/)
+- Traefik com Swarm: [documentação oficial](https://doc.traefik.io/traefik/reference/routing-configuration/other-providers/swarm/)
+- Portainer para Swarm: [documentação oficial](https://docs.portainer.io/admin/environments/add/swarm)
+- Uptime Kuma: [github.com/louislam/uptime-kuma](https://github.com/louislam/uptime-kuma)
 
 ## Limites conhecidos
 
@@ -31,6 +48,8 @@ Painel privado para agenda exata e cota diária estimada por atividade DNS. A ap
 - Uma conexão TCP/QUIC já estabelecida pode continuar até precisar resolver DNS novamente.
 - Categorias amplas aceitam agenda, mas não cota.
 - Após 30 minutos sem logs, regras com cota tentam bloquear até a coleta se recuperar.
+- O modo amplo pode afetar serviços relacionados ao bloquear domínios compartilhados, como `ggpht.com`, `facebook.net`, `fbcdn.net` e domínios corporativos da Sony.
+- A lista é atualizada e verificável, mas nenhum bloqueio DNS consegue prometer cobertura eterna de domínios e conexões futuras de terceiros.
 
 ## Desenvolvimento
 
@@ -75,7 +94,7 @@ O procedimento completo e os critérios de validação estão em [docs/DEPLOYMEN
 5. Exporte `ADMIN_USER_ID`, `NEXTDNS_PROFILE_ID` e `APP_IMAGE`; construa a imagem e implante:
 
    ```sh
-   docker build -t nextdns-parental-control:0.1.9 .
+   docker build -t nextdns-parental-control:0.1.10 .
    docker stack deploy -c deploy/stack.yml nextdns-parental
    ```
 
@@ -89,7 +108,7 @@ O serviço não publica portas e se conecta somente à rede externa `FilipeNet`.
 - Valide liberação temporária e reinicie a task pelo Portainer para confirmar checkpoint/backfill.
 - Confirme com `docker service ls`, `docker service ps`, `/health` e `ss -lntup` que serviços existentes seguem saudáveis e nenhuma nova porta foi publicada.
 
-O coletor economiza chamadas mantendo uma única conexão SSE. Em uma instalação sem regras e sem checkpoint, consulta apenas os cinco minutos anteriores; a paginação termina ao receber uma página vazia, mesmo que a API beta ainda devolva outro cursor. O dashboard calcula estados apenas com dados locais, atualiza no máximo uma vez por minuto quando a aba está visível e não consulta o NextDNS. A reconciliação só escreve em transições/divergências e faz a verificação remota de drift a cada seis horas.
+O coletor economiza chamadas mantendo uma única conexão SSE. Em uma instalação sem regras e sem checkpoint, consulta apenas os cinco minutos anteriores; a paginação termina ao receber uma página vazia, mesmo que a API beta ainda devolva outro cursor. O dashboard calcula estados apenas com dados locais, atualiza no máximo uma vez por minuto quando a aba está visível e não consulta o NextDNS. A reconciliação só escreve em transições/divergências, lê cada coleção remota uma vez por lote e faz a verificação de drift a cada seis horas.
 
 ## Backup e restauração
 

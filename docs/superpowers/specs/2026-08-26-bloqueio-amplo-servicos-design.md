@@ -8,7 +8,7 @@
 
 O painel atualmente alterna o item nativo em `parentalControl/services`, mas não aplica na Denylist os domínios conhecidos do serviço. Isso torna o bloqueio dependente apenas da lista mantida internamente pelo NextDNS e não permite ao painel verificar individualmente a cobertura complementar solicitada.
 
-O catálogo empacotado está sincronizado com o commit `4b73ad9798dc4f75842c9e21c1c45b04be524412` do repositório oficial [`nextdns/services`](https://github.com/nextdns/services). Ele contém 43 serviços e 403 associações de domínio. A integração usa os endpoints filhos documentados na [API oficial do NextDNS](https://nextdns.github.io/api/), que permanece classificada como beta.
+O catálogo empacotado está sincronizado com o commit `4b73ad9798dc4f75842c9e21c1c45b04be524412` do repositório oficial [`nextdns/services`](https://github.com/nextdns/services). A fonte contém 43 serviços e 403 linhas de associação; após remover dois padrões que não são FQDN aplicáveis à Denylist e limpar um comentário inline, o snapshot validado contém 401 domínios. A integração usa os endpoints filhos documentados na [API oficial do NextDNS](https://nextdns.github.io/api/), que permanece classificada como beta.
 
 ## Objetivos
 

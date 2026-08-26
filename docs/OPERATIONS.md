@@ -9,6 +9,7 @@ Verifique:
 - estado da sincronização no dashboard;
 - horário da última atividade dos logs;
 - ausência de erros persistentes nos alvos;
+- ausência de erros persistentes em `managed_service_domains`;
 - existência do backup diário.
 
 Comandos úteis:
@@ -39,6 +40,27 @@ O coletor retoma do último evento persistido menos cinco minutos. O intervalo s
 Em uma instalação nova sem regras, o primeiro backfill cobre somente cinco minutos. A paginação encerra na primeira página vazia, ainda que o NextDNS retorne outro cursor. Não use sincronização manual repetitiva: em operação normal, a conexão SSE persistente recebe os novos eventos sem polling.
 
 Falhas consecutivas de backfill ou SSE usam backoff exponencial de 5 segundos até o máximo de cinco minutos. Uma resposta `429` não causa reconexões agressivas; o atraso volta a cinco segundos somente depois de um ciclo completo sem falha.
+
+## Bloqueio amplo de serviços
+
+Cada serviço é aplicado no controle parental nativo e na Denylist. O painel mostra a quantidade consolidada de domínios. A contagem pode mudar após a atualização semanal do catálogo oficial.
+
+Não repita **Sincronizar agora** para “reforçar” um bloqueio: um ciclo já lê cada coleção uma vez e escreve somente diferenças. Use a ação quando houver erro, drift suspeito ou após recuperar uma indisponibilidade da API.
+
+Para auditar apenas o estado local, sem chamar NextDNS:
+
+```sql
+SELECT domain, created_by_panel, last_applied_active, last_applied_at, last_error
+FROM parental_control.managed_service_domains
+ORDER BY domain;
+
+SELECT service_id, count(*) AS dominios
+FROM parental_control.service_domain_claims
+GROUP BY service_id
+ORDER BY service_id;
+```
+
+Um domínio sem reivindicações é órfão e será limpo no próximo ciclo. Não o apague manualmente do banco: isso perderia a informação de propriedade necessária para uma remoção segura no NextDNS.
 
 ## Retenção
 
@@ -112,3 +134,11 @@ Depois, confirme migrações, quantidade de regras, `/health` e uma sincronizaç
 3. Execute sincronização manual para detectar drift.
 4. Desative a regra para liberar o alvo.
 5. Exclua somente depois de confirmar que o alvo foi liberado.
+
+### Serviço parcialmente aplicado
+
+1. Confirme se o item nativo ou algum domínio apresenta erro.
+2. Consulte `managed_service_domains` sem exibir credenciais.
+3. Verifique se a API rejeitou um FQDN ou respondeu com `{errors:[...]}`.
+4. Execute uma sincronização manual uma vez.
+5. Se o domínio for compartilhado, confirme as outras regras antes de tentar liberá-lo.

@@ -39,7 +39,7 @@ Somente o usuário cujo UUID é igual a `ADMIN_USER_ID` é aceito, mesmo que out
 
 Cada estado do dashboard contém decisão, motivo, uso, limite, próxima transição, estado aplicado e saúde da sincronização.
 
-Cada serviço do catálogo contém `id`, `name`, `domains`, `group`, `iconKey` e aliases opcionais. Quando já existe uma regra individual, `configuredRuleId` aponta para a edição dessa regra. Os ícones são empacotados no frontend; esta rota não busca imagens externas.
+Cada serviço do catálogo contém `id`, `name`, `domains`, `blockingDomains`, `blockingEntries`, `blockingDomainCount`, `protectionMode`, `group`, `iconKey` e aliases opcionais. `domains` é a lista efetiva usada para reconhecer atividade; `blockingDomains` é a versão consolidada enviada à Denylist; cada item de `blockingEntries` informa origem `official` ou `supplemental`; e `protectionMode` vale `broad`. Quando já existe uma regra individual, `configuredRuleId` aponta para a edição dessa regra. Os ícones são empacotados no frontend; esta rota não busca imagens externas.
 
 ## Regras
 
@@ -107,6 +107,8 @@ Criação individual em lote:
 O array `days` também deve conter os sete dias. A operação é transacional: se qualquer serviço já estiver em outra regra, nenhuma regra do lote é criada. Cada item recebe seus próprios uso, cota, estado e auditoria. O endpoint tem limite de 20 lotes por 15 minutos.
 
 Ao atualizar uma regra com `PUT`, a exceção temporária existente é cancelada na mesma transação. Alvos removidos entram em uma fila durável de liberação e são reconciliados sem antecipar a alteração no NextDNS.
+
+Para alvos `service`, criar, atualizar, desativar ou excluir aciona reconciliação imediata do serviço nativo e de todos os domínios de bloqueio amplo. A resposta HTTP não contém a chave NextDNS nem detalhes de propriedade interna das entradas remotas.
 
 ## Exceções
 
