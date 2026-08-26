@@ -4,14 +4,20 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { runMigrations } from "../../src/db/migrations.js";
 import { RuleRepository } from "../../src/db/rule-repository.js";
+import { ServiceDomainRepository } from "../../src/db/service-domain-repository.js";
 import { SyncRepository } from "../../src/db/sync-repository.js";
 import { UsageRepository } from "../../src/db/usage-repository.js";
 import { PolicyReconciler } from "../../src/worker/policy-reconciler.js";
+import {
+  managedTargetKey,
+  type ManagedTargetStateRequest,
+} from "../../src/integrations/nextdns-client.js";
 
 let pool: Pool;
 let rules: RuleRepository;
 let sync: SyncRepository;
 let usage: UsageRepository;
+let serviceDomains: ServiceDomainRepository;
 
 const input = {
   name: "YouTube",
@@ -34,9 +40,215 @@ beforeEach(async () => {
   rules = new RuleRepository(pool);
   sync = new SyncRepository(pool);
   usage = new UsageRepository(pool);
+  serviceDomains = new ServiceDomainRepository(pool);
 });
 
+function successfulBatch(requests: ManagedTargetStateRequest[]) {
+  return new Map(
+    requests.map((request) => [
+      managedTargetKey(request),
+      {
+        changed: true,
+        created: request.active,
+        removed: Boolean(request.remove),
+      },
+    ]),
+  );
+}
+
 describe("PolicyReconciler", () => {
+  test("blocks a service through the native control and every broad domain", async () => {
+    const rule = await rules.create(input, "11111111-1111-4111-8111-111111111111");
+    await sync.markHealthy({ lastEventId: "stream", lastEventAt: new Date("2026-08-24T15:00:00Z") });
+    await pool.query(
+      "INSERT INTO parental_control.usage_minutes (rule_id, local_date, minute) VALUES ($1, $2, $3)",
+      [rule.id, "2026-08-24", 600],
+    );
+    const syncTargetStates = vi.fn(async (requests: ManagedTargetStateRequest[]) =>
+      successfulBatch(requests),
+    );
+    const reconciler = new PolicyReconciler({
+      ruleRepository: rules,
+      usageRepository: usage,
+      syncRepository: sync,
+      serviceDomains,
+      getServiceDomains: async () =>
+        new Map([
+          [
+            "youtube",
+            [
+              { domain: "youtube.com", source: "official" as const },
+              { domain: "googlevideo.com", source: "official" as const },
+              { domain: "ggpht.com", source: "supplemental" as const },
+            ],
+          ],
+        ]),
+      nextDns: { setTargetState: vi.fn().mockResolvedValue(false), syncTargetStates },
+      timezone: "America/Sao_Paulo",
+      logFailureGraceMinutes: 30,
+    });
+
+    const statuses = await reconciler.reconcile(new Date("2026-08-24T15:01:00Z"));
+
+    expect(syncTargetStates).toHaveBeenCalledTimes(1);
+    expect(syncTargetStates).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        { kind: "service", id: "youtube", active: true },
+        { kind: "domain", id: "youtube.com", active: true },
+        { kind: "domain", id: "googlevideo.com", active: true },
+        { kind: "domain", id: "ggpht.com", active: true },
+      ]),
+    );
+    expect(await serviceDomains.listEntries()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ domain: "youtube.com", lastAppliedActive: true }),
+        expect.objectContaining({ domain: "googlevideo.com", lastAppliedActive: true }),
+        expect.objectContaining({ domain: "ggpht.com", lastAppliedActive: true }),
+      ]),
+    );
+    expect(statuses[0]?.appliedState).toBe("blocked");
+    await reconciler.reconcile(new Date("2026-08-24T15:02:00Z"));
+    expect(syncTargetStates).toHaveBeenCalledTimes(1);
+  });
+
+  test("aggregates a shared service domain into one blocking request", async () => {
+    const youtube = await rules.create(
+      {
+        ...input,
+        name: "YouTube",
+        scheduleEnabled: true,
+        quotaEnabled: false,
+        days: input.days.map((day) => ({ ...day, quotaMinutes: null })),
+      },
+      "11111111-1111-4111-8111-111111111111",
+    );
+    await rules.create(
+      {
+        ...input,
+        name: "Messenger",
+        scheduleEnabled: true,
+        quotaEnabled: false,
+        targets: [{ kind: "service" as const, id: "messenger" }],
+        days: input.days.map((day) => ({ ...day, quotaMinutes: null })),
+      },
+      "11111111-1111-4111-8111-111111111111",
+    );
+    await rules.setOverride(youtube.id, {
+      mode: "block",
+      expiresAt: new Date("2026-08-24T16:00:00Z"),
+      createdBy: "11111111-1111-4111-8111-111111111111",
+    });
+    const syncTargetStates = vi.fn(async (requests: ManagedTargetStateRequest[]) =>
+      successfulBatch(requests),
+    );
+    const shared = [{ domain: "facebook.net", source: "supplemental" as const }];
+    const reconciler = new PolicyReconciler({
+      ruleRepository: rules,
+      usageRepository: usage,
+      syncRepository: sync,
+      serviceDomains,
+      getServiceDomains: async () =>
+        new Map([
+          ["youtube", shared],
+          ["messenger", shared],
+        ]),
+      nextDns: { setTargetState: vi.fn().mockResolvedValue(false), syncTargetStates },
+      timezone: "America/Sao_Paulo",
+      logFailureGraceMinutes: 30,
+    });
+
+    await reconciler.reconcile(new Date("2026-08-24T15:01:00Z"));
+
+    const domainRequests = syncTargetStates.mock.calls[0]![0].filter(
+      (request) => request.kind === "domain" && request.id === "facebook.net",
+    );
+    expect(domainRequests).toEqual([{ kind: "domain", id: "facebook.net", active: true }]);
+  });
+
+  test("cleans panel-created orphan domains after deleting the service rule", async () => {
+    const rule = await rules.create(
+      {
+        ...input,
+        scheduleEnabled: true,
+        quotaEnabled: false,
+        days: input.days.map((day) => ({ ...day, quotaMinutes: null })),
+      },
+      "11111111-1111-4111-8111-111111111111",
+    );
+    await serviceDomains.replaceClaims(rule.targets[0]!.recordId, "youtube", [
+      { domain: "youtube.com", source: "official" },
+    ]);
+    await serviceDomains.markApplied("youtube.com", true, true);
+    await rules.remove(rule.id, "11111111-1111-4111-8111-111111111111");
+    const syncTargetStates = vi.fn(async (requests: ManagedTargetStateRequest[]) =>
+      successfulBatch(requests),
+    );
+    const reconciler = new PolicyReconciler({
+      ruleRepository: rules,
+      usageRepository: usage,
+      syncRepository: sync,
+      serviceDomains,
+      getServiceDomains: async () => new Map(),
+      nextDns: { setTargetState: vi.fn().mockResolvedValue(false), syncTargetStates },
+      timezone: "America/Sao_Paulo",
+      logFailureGraceMinutes: 30,
+    });
+
+    await reconciler.reconcile(new Date("2026-08-24T15:01:00Z"));
+
+    expect(syncTargetStates).toHaveBeenCalledWith([
+      { kind: "domain", id: "youtube.com", active: false, remove: true },
+    ]);
+    expect(await serviceDomains.listEntries()).toEqual([]);
+  });
+
+  test("reports a partial broad-domain failure as an application error", async () => {
+    const rule = await rules.create(input, "11111111-1111-4111-8111-111111111111");
+    await sync.markHealthy({ lastEventId: "stream", lastEventAt: new Date("2026-08-24T15:00:00Z") });
+    await pool.query(
+      "INSERT INTO parental_control.usage_minutes (rule_id, local_date, minute) VALUES ($1, $2, $3)",
+      [rule.id, "2026-08-24", 600],
+    );
+    const syncTargetStates = vi.fn(async (requests: ManagedTargetStateRequest[]) => {
+      const results = successfulBatch(requests);
+      results.set("domain:googlevideo.com", {
+        changed: false,
+        created: false,
+        removed: false,
+        error: new Error("invalid domain"),
+      });
+      return results;
+    });
+    const reconciler = new PolicyReconciler({
+      ruleRepository: rules,
+      usageRepository: usage,
+      syncRepository: sync,
+      serviceDomains,
+      getServiceDomains: async () =>
+        new Map([
+          [
+            "youtube",
+            [
+              { domain: "youtube.com", source: "official" as const },
+              { domain: "googlevideo.com", source: "official" as const },
+            ],
+          ],
+        ]),
+      nextDns: { setTargetState: vi.fn().mockResolvedValue(false), syncTargetStates },
+      timezone: "America/Sao_Paulo",
+      logFailureGraceMinutes: 30,
+    });
+
+    const statuses = await reconciler.reconcile(new Date("2026-08-24T15:01:00Z"));
+
+    expect(statuses[0]?.appliedState).toBe("error");
+    expect(await serviceDomains.listEntries()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ domain: "googlevideo.com", lastError: "invalid domain" }),
+      ]),
+    );
+  });
+
   test("calculates dashboard statuses without contacting NextDNS", async () => {
     await rules.create(input, "11111111-1111-4111-8111-111111111111");
     const setTargetState = vi.fn().mockResolvedValue(false);

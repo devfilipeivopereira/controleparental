@@ -3,12 +3,22 @@ import type {
   RuleRepository,
   RuleTargetRecord,
 } from "../db/rule-repository.js";
+import type {
+  ManagedServiceDomainEntry,
+  ServiceDomainRepository,
+} from "../db/service-domain-repository.js";
 import type { SyncHealth, SyncRepository } from "../db/sync-repository.js";
 import type { UsageRepository } from "../db/usage-repository.js";
 import { evaluatePolicy, type PolicyReason } from "../domain/policy-engine.js";
 import { expandWeeklyWindow } from "../domain/schedule.js";
 import { getLocalTimeParts, localDateMinuteToDate } from "../domain/time.js";
 import type { ManagedTarget } from "../integrations/nextdns-client.js";
+import {
+  managedTargetKey,
+  type ManagedTargetStateRequest,
+  type ManagedTargetStateResult,
+} from "../integrations/nextdns-client.js";
+import type { ServiceBlockingDomain } from "../domain/service-domain-policy.js";
 
 interface TargetStateClient {
   setTargetState(target: ManagedTarget, active: boolean): Promise<boolean>;
@@ -17,6 +27,9 @@ interface TargetStateClient {
     active: boolean,
   ): Promise<{ changed: boolean; created: boolean }>;
   removeCreatedDomain?(domain: string): Promise<void>;
+  syncTargetStates?(
+    requests: ManagedTargetStateRequest[],
+  ): Promise<Map<string, ManagedTargetStateResult>>;
 }
 
 interface PolicyReconcilerOptions {
@@ -26,6 +39,8 @@ interface PolicyReconcilerOptions {
   nextDns: TargetStateClient;
   timezone: string;
   logFailureGraceMinutes: number;
+  serviceDomains?: ServiceDomainRepository;
+  getServiceDomains?: () => Promise<Map<string, ServiceBlockingDomain[]>>;
 }
 
 export interface RuleStatus {
@@ -61,6 +76,10 @@ export class PolicyReconciler {
   ): Promise<RuleStatus[]> {
     await this.releasePendingTargets(now);
     const contexts = await this.evaluateRules(now);
+
+    if (this.options.serviceDomains && this.options.getServiceDomains) {
+      return this.reconcileBroadDomains(contexts, now, options);
+    }
 
     for (const context of contexts) {
       let appliedState: RuleStatus["appliedState"] = context.desiredActive
@@ -138,6 +157,232 @@ export class PolicyReconciler {
     return contexts.map((context) => context.status);
   }
 
+  private async reconcileBroadDomains(
+    contexts: EvaluatedRule[],
+    now: Date,
+    options: { forceDrift?: boolean },
+  ): Promise<RuleStatus[]> {
+    const serviceDomains = this.options.serviceDomains!;
+    const catalogDomains = await this.options.getServiceDomains!();
+    const desiredByTargetId = new Map<string, boolean>();
+
+    for (const context of contexts) {
+      for (const target of context.rule.targets) {
+        desiredByTargetId.set(target.recordId, context.desiredActive);
+        if (target.kind !== "service") continue;
+        const domains = catalogDomains.get(target.id);
+        if (!domains || domains.length === 0) {
+          await this.options.ruleRepository.markTargetApplied(
+            target.recordId,
+            target.lastAppliedActive ?? false,
+            target.createdByPanel,
+            `O catálogo não contém domínios válidos para ${target.id}`,
+          );
+          continue;
+        }
+        await serviceDomains.replaceClaims(target.recordId, target.id, domains);
+      }
+    }
+
+    const targetOperations: Array<{
+      target: RuleTargetRecord;
+      desiredActive: boolean;
+      request: ManagedTargetStateRequest;
+      removeOwnership: boolean;
+    }> = [];
+    for (const context of contexts) {
+      for (const target of context.rule.targets) {
+        const removeOwnership =
+          !context.rule.enabled && target.kind === "domain" && target.createdByPanel;
+        const due = removeOwnership || this.isDueForCheck(
+          target.lastAppliedActive,
+          target.lastAppliedAt,
+          target.lastError,
+          context.desiredActive,
+          now,
+          options.forceDrift,
+        );
+        if (!due) continue;
+        targetOperations.push({
+          target,
+          desiredActive: context.desiredActive,
+          request: {
+            kind: target.kind,
+            id: target.id,
+            active: context.desiredActive,
+            ...(removeOwnership ? { remove: true } : {}),
+          },
+          removeOwnership,
+        });
+      }
+    }
+
+    const managedEntries = await serviceDomains.listEntries();
+    const domainOperations: Array<{
+      entry: ManagedServiceDomainEntry;
+      desiredActive: boolean;
+      orphan: boolean;
+      request: ManagedTargetStateRequest;
+    }> = [];
+    for (const entry of managedEntries) {
+      const desiredActive = entry.targetIds.some(
+        (targetId) => desiredByTargetId.get(targetId) === true,
+      );
+      const orphan = entry.targetIds.length === 0;
+      const due = orphan || this.isDueForCheck(
+        entry.lastAppliedActive,
+        entry.lastAppliedAt,
+        entry.lastError,
+        desiredActive,
+        now,
+        options.forceDrift,
+      );
+      if (!due) continue;
+      domainOperations.push({
+        entry,
+        desiredActive,
+        orphan,
+        request: {
+          kind: "domain",
+          id: entry.domain,
+          active: desiredActive,
+          ...(orphan && entry.createdByPanel ? { remove: true } : {}),
+        },
+      });
+    }
+
+    const requests = this.mergeRequests([
+      ...targetOperations.map((operation) => operation.request),
+      ...domainOperations.map((operation) => operation.request),
+    ]);
+    const results = await this.syncRequests(requests);
+
+    for (const operation of targetOperations) {
+      const result = results.get(managedTargetKey(operation.request));
+      if (!result || result.error) {
+        await this.options.ruleRepository.markTargetApplied(
+          operation.target.recordId,
+          operation.target.lastAppliedActive ?? false,
+          operation.target.createdByPanel,
+          result?.error?.message ?? "Resultado ausente na sincronização NextDNS",
+        );
+        continue;
+      }
+      const appliedRequest = requests.find(
+        (request) => managedTargetKey(request) === managedTargetKey(operation.request),
+      )!;
+      await this.options.ruleRepository.markTargetApplied(
+        operation.target.recordId,
+        appliedRequest.active,
+        operation.target.createdByPanel || (result.changed && result.created),
+        null,
+        operation.removeOwnership && (result.removed || !result.changed),
+      );
+    }
+
+    for (const operation of domainOperations) {
+      const key = managedTargetKey(operation.request);
+      const result = results.get(key);
+      if (!result || result.error) {
+        await serviceDomains.markApplied(
+          operation.entry.domain,
+          operation.entry.lastAppliedActive ?? false,
+          operation.entry.createdByPanel,
+          result?.error?.message ?? "Resultado ausente na sincronização NextDNS",
+        );
+        continue;
+      }
+      if (operation.orphan) {
+        await serviceDomains.removeLocalEntry(operation.entry.domain);
+        continue;
+      }
+      const appliedRequest = requests.find((request) => managedTargetKey(request) === key)!;
+      await serviceDomains.markApplied(
+        operation.entry.domain,
+        appliedRequest.active,
+        operation.entry.createdByPanel || (result.changed && result.created),
+      );
+    }
+
+    return (await this.evaluateRules(now)).map((context) => context.status);
+  }
+
+  private mergeRequests(requests: ManagedTargetStateRequest[]): ManagedTargetStateRequest[] {
+    const merged = new Map<string, ManagedTargetStateRequest>();
+    for (const request of requests) {
+      const key = managedTargetKey(request);
+      const existing = merged.get(key);
+      if (!existing) {
+        merged.set(key, request);
+        continue;
+      }
+      const active = existing.active || request.active;
+      merged.set(key, {
+        kind: request.kind,
+        id: request.id,
+        active,
+        ...(!active && existing.remove && request.remove ? { remove: true } : {}),
+      });
+    }
+    return [...merged.values()];
+  }
+
+  private async syncRequests(
+    requests: ManagedTargetStateRequest[],
+  ): Promise<Map<string, ManagedTargetStateResult>> {
+    if (requests.length === 0) return new Map();
+    if (this.options.nextDns.syncTargetStates) {
+      return this.options.nextDns.syncTargetStates(requests);
+    }
+    const results = new Map<string, ManagedTargetStateResult>();
+    for (const request of requests) {
+      const key = managedTargetKey(request);
+      try {
+        if (
+          request.remove &&
+          request.kind === "domain" &&
+          this.options.nextDns.removeCreatedDomain
+        ) {
+          await this.options.nextDns.removeCreatedDomain(request.id);
+          results.set(key, { changed: true, created: false, removed: true });
+          continue;
+        }
+        const result = this.options.nextDns.setTargetStateDetailed
+          ? await this.options.nextDns.setTargetStateDetailed(request, request.active)
+          : {
+              changed: await this.options.nextDns.setTargetState(request, request.active),
+              created: false,
+            };
+        results.set(key, { ...result, removed: false });
+      } catch (error) {
+        results.set(key, {
+          changed: false,
+          created: false,
+          removed: false,
+          error: error instanceof Error ? error : new Error(String(error)),
+        });
+      }
+    }
+    return results;
+  }
+
+  private isDueForCheck(
+    lastAppliedActive: boolean | null,
+    lastAppliedAt: Date | null,
+    lastError: string | null,
+    desiredActive: boolean,
+    now: Date,
+    forceDrift = false,
+  ): boolean {
+    const lastAppliedTimestamp = lastAppliedAt?.getTime() ?? null;
+    const checkedRecently =
+      !forceDrift &&
+      lastAppliedTimestamp !== null &&
+      Math.max(0, now.getTime() - lastAppliedTimestamp) <
+        PolicyReconciler.DRIFT_CHECK_INTERVAL_MS;
+    return Boolean(lastError) || lastAppliedActive !== desiredActive || !checkedRecently;
+  }
+
   private async evaluateRules(now: Date): Promise<EvaluatedRule[]> {
     const [rules, sync] = await Promise.all([
       this.options.ruleRepository.list(),
@@ -203,6 +448,18 @@ export class PolicyReconciler {
         appliedState,
         syncHealth: sync.state,
       };
+      if (this.options.serviceDomains) {
+        for (const target of rule.targets.filter((candidate) => candidate.kind === "service")) {
+          const coverage = await this.options.serviceDomains.getCoverageState(
+            target.recordId,
+            desiredActive,
+          );
+          if (coverage === "error") status.appliedState = "error";
+          else if (coverage === "pending" && status.appliedState !== "error") {
+            status.appliedState = "pending";
+          }
+        }
+      }
       contexts.push({ rule, desiredActive, status });
     }
     return contexts;

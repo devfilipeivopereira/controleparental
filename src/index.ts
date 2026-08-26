@@ -4,6 +4,7 @@ import { AuditRepository } from "./db/audit-repository.js";
 import { runMigrations } from "./db/migrations.js";
 import { createPool } from "./db/pool.js";
 import { RuleRepository } from "./db/rule-repository.js";
+import { ServiceDomainRepository } from "./db/service-domain-repository.js";
 import { SyncRepository } from "./db/sync-repository.js";
 import { UsageRepository } from "./db/usage-repository.js";
 import { loadConfig } from "./config/config.js";
@@ -23,6 +24,7 @@ async function main(): Promise<void> {
   const rules = new RuleRepository(pool);
   const usage = new UsageRepository(pool);
   const sync = new SyncRepository(pool);
+  const serviceDomains = new ServiceDomainRepository(pool);
   const audit = new AuditRepository(pool);
   const nextDns = new NextDnsClient({
     apiKey: config.nextdns.apiKey,
@@ -42,6 +44,13 @@ async function main(): Promise<void> {
     usageRepository: usage,
     syncRepository: sync,
     nextDns,
+    serviceDomains,
+    getServiceDomains: async () => {
+      const current = await catalog.getCatalog();
+      return new Map(
+        current.services.map((service) => [service.id, service.blockingEntries]),
+      );
+    },
     timezone: config.timezone,
     logFailureGraceMinutes: config.logFailureGraceMinutes,
   });
