@@ -7,6 +7,22 @@ export interface ManagedTarget {
   id: string;
 }
 
+export interface ManagedTargetStateRequest extends ManagedTarget {
+  active: boolean;
+  remove?: boolean;
+}
+
+export interface ManagedTargetStateResult {
+  changed: boolean;
+  created: boolean;
+  removed: boolean;
+  error?: Error;
+}
+
+export function managedTargetKey(target: ManagedTarget): string {
+  return `${target.kind}:${target.id}`;
+}
+
 export interface NextDnsLogEvent {
   timestamp: string;
   domain: string;
@@ -76,27 +92,92 @@ export class NextDnsClient {
     target: ManagedTarget,
     active: boolean,
   ): Promise<{ changed: boolean; created: boolean }> {
-    const endpoint = this.targetEndpoint(target.kind);
-    const current = await this.request<Array<{ id: string; active?: boolean }>>(endpoint);
-    const observed = current.data.find((item) => item.id === target.id);
-    if (!observed && !active) {
-      return { changed: false, created: false };
+    const result = (await this.syncTargetStates([{ ...target, active }])).get(
+      managedTargetKey(target),
+    );
+    if (!result) throw new Error(`Resultado ausente para ${managedTargetKey(target)}`);
+    if (result.error) throw result.error;
+    return { changed: result.changed, created: result.created };
+  }
+
+  async syncTargetStates(
+    requests: ManagedTargetStateRequest[],
+  ): Promise<Map<string, ManagedTargetStateResult>> {
+    const deduplicated = new Map<string, ManagedTargetStateRequest>();
+    for (const request of requests) deduplicated.set(managedTargetKey(request), request);
+    const results = new Map<string, ManagedTargetStateResult>();
+
+    for (const kind of ["service", "category", "domain"] as const) {
+      const grouped = [...deduplicated.values()].filter((request) => request.kind === kind);
+      if (grouped.length === 0) continue;
+      const endpoint = this.targetEndpoint(kind);
+      let observed: Map<string, { id: string; active?: boolean }>;
+      try {
+        const current = await this.request<Array<{ id: string; active?: boolean }>>(endpoint);
+        observed = new Map(current.data.map((item) => [item.id, item]));
+      } catch (error) {
+        const normalizedError = error instanceof Error ? error : new Error(String(error));
+        for (const request of grouped) {
+          results.set(managedTargetKey(request), {
+            changed: false,
+            created: false,
+            removed: false,
+            error: normalizedError,
+          });
+        }
+        continue;
+      }
+
+      for (const target of grouped) {
+        const key = managedTargetKey(target);
+        const current = observed.get(target.id);
+        try {
+          if (target.remove) {
+            if (!current) {
+              results.set(key, { changed: false, created: false, removed: false });
+              continue;
+            }
+            await this.request(`${endpoint}/${encodeURIComponent(target.id)}`, {
+              method: "DELETE",
+            });
+            observed.delete(target.id);
+            results.set(key, { changed: true, created: false, removed: true });
+            continue;
+          }
+          if (!current && !target.active) {
+            results.set(key, { changed: false, created: false, removed: false });
+            continue;
+          }
+          if (current?.active === target.active) {
+            results.set(key, { changed: false, created: false, removed: false });
+            continue;
+          }
+          if (current) {
+            await this.request(`${endpoint}/${encodeURIComponent(target.id)}`, {
+              method: "PATCH",
+              body: JSON.stringify({ active: target.active }),
+            });
+            observed.set(target.id, { ...current, active: target.active });
+            results.set(key, { changed: true, created: false, removed: false });
+          } else {
+            await this.request(endpoint, {
+              method: "POST",
+              body: JSON.stringify({ id: target.id, active: target.active }),
+            });
+            observed.set(target.id, { id: target.id, active: target.active });
+            results.set(key, { changed: true, created: true, removed: false });
+          }
+        } catch (error) {
+          results.set(key, {
+            changed: false,
+            created: false,
+            removed: false,
+            error: error instanceof Error ? error : new Error(String(error)),
+          });
+        }
+      }
     }
-    if (observed?.active === active) {
-      return { changed: false, created: false };
-    }
-    if (observed) {
-      await this.request(
-        `${endpoint}/${encodeURIComponent(target.id)}`,
-        { method: "PATCH", body: JSON.stringify({ active }) },
-      );
-    } else {
-      await this.request(endpoint, {
-        method: "POST",
-        body: JSON.stringify({ id: target.id, active }),
-      });
-    }
-    return { changed: true, created: !observed };
+    return results;
   }
 
   async getLogsPage(input: { from: Date; cursor?: string }): Promise<LogsPage> {

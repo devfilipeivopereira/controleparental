@@ -24,6 +24,94 @@ async function fakeApi(
 }
 
 describe("NextDnsClient", () => {
+  test("reconciles a domain batch with one collection read and differential writes", async () => {
+    const calls: Array<{ method?: string; url?: string; body: string }> = [];
+    const baseUrl = await fakeApi((request, response, body) => {
+      calls.push({ method: request.method, url: request.url, body });
+      response.setHeader("content-type", "application/json");
+      if (request.method === "GET") {
+        response.end(JSON.stringify({ data: [{ id: "youtube.com", active: true }] }));
+        return;
+      }
+      response.statusCode = 204;
+      response.end();
+    });
+    const client = new NextDnsClient({ apiKey: "secret", profileId: "abc123", baseUrl });
+
+    const results = await client.syncTargetStates([
+      { kind: "domain", id: "youtube.com", active: true },
+      { kind: "domain", id: "googlevideo.com", active: true },
+    ]);
+
+    expect(calls.filter((call) => call.method === "GET")).toHaveLength(1);
+    expect(calls.filter((call) => call.method === "POST")).toEqual([
+      {
+        method: "POST",
+        url: "/profiles/abc123/denylist",
+        body: JSON.stringify({ id: "googlevideo.com", active: true }),
+      },
+    ]);
+    expect(results.get("domain:youtube.com")).toEqual(
+      expect.objectContaining({ changed: false, created: false }),
+    );
+    expect(results.get("domain:googlevideo.com")).toEqual(
+      expect.objectContaining({ changed: true, created: true }),
+    );
+  });
+
+  test("isolates item errors and continues the remaining batch", async () => {
+    const written: string[] = [];
+    const baseUrl = await fakeApi((request, response, body) => {
+      response.setHeader("content-type", "application/json");
+      if (request.method === "GET") {
+        response.end(JSON.stringify({ data: [] }));
+        return;
+      }
+      const parsed = JSON.parse(body) as { id: string };
+      written.push(parsed.id);
+      if (parsed.id === "broken.example") {
+        response.end(JSON.stringify({ errors: [{ code: "invalid", detail: "invalid domain" }] }));
+        return;
+      }
+      response.statusCode = 204;
+      response.end();
+    });
+    const client = new NextDnsClient({ apiKey: "secret", profileId: "abc123", baseUrl });
+
+    const results = await client.syncTargetStates([
+      { kind: "domain", id: "broken.example", active: true },
+      { kind: "domain", id: "working.example", active: true },
+    ]);
+
+    expect(written).toEqual(["broken.example", "working.example"]);
+    expect(results.get("domain:broken.example")?.error?.message).toBe("invalid domain");
+    expect(results.get("domain:working.example")?.changed).toBe(true);
+  });
+
+  test("removes an observed domain without creating absent inactive entries", async () => {
+    const methods: string[] = [];
+    const baseUrl = await fakeApi((request, response) => {
+      methods.push(request.method ?? "");
+      response.setHeader("content-type", "application/json");
+      if (request.method === "GET") {
+        response.end(JSON.stringify({ data: [{ id: "old.example", active: false }] }));
+        return;
+      }
+      response.statusCode = 204;
+      response.end();
+    });
+    const client = new NextDnsClient({ apiKey: "secret", profileId: "abc123", baseUrl });
+
+    const results = await client.syncTargetStates([
+      { kind: "domain", id: "old.example", active: false, remove: true },
+      { kind: "domain", id: "absent.example", active: false },
+    ]);
+
+    expect(methods).toEqual(["GET", "DELETE"]);
+    expect(results.get("domain:old.example")?.removed).toBe(true);
+    expect(results.get("domain:absent.example")?.changed).toBe(false);
+  });
+
   test("patches an existing service using the child endpoint and API key", async () => {
     const calls: Array<{ method?: string; url?: string; key?: string; body: string }> = [];
     const baseUrl = await fakeApi((request, response, body) => {
