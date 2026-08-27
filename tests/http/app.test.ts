@@ -26,6 +26,19 @@ const baseRule = {
   })),
 };
 
+const continuousCategoryRule = {
+  name: "Jogos",
+  enabled: true,
+  scheduleEnabled: false,
+  quotaEnabled: false,
+  targets: [{ kind: "category", id: "gaming" }],
+  days: Array.from({ length: 7 }, (_, index) => ({
+    weekday: index + 1,
+    quotaMinutes: null,
+    windows: [],
+  })),
+};
+
 let pool: Pool;
 
 beforeEach(async () => {
@@ -176,6 +189,51 @@ describe("HTTP app security and API", () => {
     expect(response.body.rules.every((rule: { targets: unknown[] }) => rule.targets.length === 1)).toBe(
       true,
     );
+  });
+
+  test("creates and safely deletes one continuous category rule", async () => {
+    const app = makeApp();
+    const cookie = "pc_access=access-token; pc_csrf=csrf-token";
+    const repository = new RuleRepository(pool);
+
+    const created = await request(app)
+      .post("/api/rules")
+      .set("Cookie", cookie)
+      .set("x-csrf-token", "csrf-token")
+      .send(continuousCategoryRule)
+      .expect(201);
+
+    expect(created.body.rule).toEqual(
+      expect.objectContaining({
+        name: "Jogos",
+        scheduleEnabled: false,
+        quotaEnabled: false,
+        targets: [expect.objectContaining({ kind: "category", id: "gaming" })],
+      }),
+    );
+
+    const conflict = await request(app)
+      .post("/api/rules")
+      .set("Cookie", cookie)
+      .set("x-csrf-token", "csrf-token")
+      .send(continuousCategoryRule)
+      .expect(400);
+    expect(conflict.body.error).toMatch(/já pertence/i);
+
+    await request(app)
+      .delete(`/api/rules/${created.body.rule.id}`)
+      .set("Cookie", cookie)
+      .set("x-csrf-token", "csrf-token")
+      .expect(204);
+
+    expect(await repository.getById(created.body.rule.id)).toBeNull();
+    expect(
+      await repository.listPendingTargetReleases(new Date("2030-08-26T12:00:00Z")),
+    ).toEqual([expect.objectContaining({ kind: "category", externalId: "gaming" })]);
+    const audit = await pool.query<{ count: string }>(
+      "SELECT count(*)::text AS count FROM parental_control.audit_events WHERE action = 'rule.deleted'",
+    );
+    expect(Number(audit.rows[0]?.count)).toBe(1);
   });
 
   test("rejects a bulk write without CSRF", async () => {
