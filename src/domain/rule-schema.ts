@@ -88,7 +88,16 @@ const bulkServiceRuleInputSchema = z
     quotaEnabled: z.boolean(),
     days: z.array(daySchema),
   })
-  .superRefine((value, context) => validatePolicyConfiguration(value, context));
+  .superRefine((value, context) => {
+    validatePolicyConfiguration(value, context);
+    if (!value.scheduleEnabled && !value.quotaEnabled) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Ative agenda ou cota para criar serviços em lote",
+        path: ["scheduleEnabled"],
+      });
+    }
+  });
 
 export type RuleInput = z.infer<typeof ruleInputSchema>;
 export type RuleTargetInput = RuleInput["targets"][number];
