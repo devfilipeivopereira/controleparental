@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 
 import { api } from "../api";
 import type { CatalogService, Rule, RuleStatus } from "../types";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { ServiceLogo } from "./ServiceLogo";
 
 const reasons: Record<string, string> = {
@@ -39,6 +40,7 @@ export function RuleCard({ rule, status, service, onRefresh }: Props) {
   const [duration, setDuration] = useState("30");
   const [until, setUntil] = useState("");
   const [busy, setBusy] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [error, setError] = useState("");
   const state = statePresentation(status);
   const percentage = status.limitMinutes
@@ -76,6 +78,22 @@ export function RuleCard({ rule, status, service, onRefresh }: Props) {
     );
   }
 
+  async function deleteRule() {
+    if (busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/api/rules/${rule.id}`, { method: "DELETE" });
+      await onRefresh();
+      setConfirmingDelete(false);
+    } catch (caught) {
+      setConfirmingDelete(false);
+      setError(caught instanceof Error ? caught.message : "Não foi possível excluir a regra");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <article
       className={`rule-card rule-card-${state.className}`}
@@ -95,7 +113,18 @@ export function RuleCard({ rule, status, service, onRefresh }: Props) {
         </div>
         <div className="rule-card-state">
           <span className={`state-pill ${state.className}`}>{state.label}</span>
-          <Link to={`/regras/${rule.id}`} aria-label={`Editar ${status.name}`}>Editar</Link>
+          <div className="rule-card-links">
+            <Link to={`/regras/${rule.id}`} aria-label={`Editar ${status.name}`}>Editar</Link>
+            <button
+              type="button"
+              className="rule-delete"
+              aria-label={`Excluir ${status.name}`}
+              disabled={busy}
+              onClick={() => setConfirmingDelete(true)}
+            >
+              Excluir
+            </button>
+          </div>
         </div>
       </div>
 
@@ -182,6 +211,16 @@ export function RuleCard({ rule, status, service, onRefresh }: Props) {
         )}
         {error && <div className="card-error" role="alert">{error}</div>}
       </div>
+      <ConfirmDialog
+        open={confirmingDelete}
+        title={`Excluir regra ${status.name}?`}
+        description="O bloqueio será removido e os alvos serão liberados no próximo ciclo de sincronização."
+        confirmLabel="Excluir regra"
+        busyLabel="Excluindo…"
+        busy={busy}
+        onCancel={() => setConfirmingDelete(false)}
+        onConfirm={() => void deleteRule()}
+      />
     </article>
   );
 }
