@@ -62,6 +62,12 @@ ORDER BY service_id;
 
 Um domínio sem reivindicações é órfão e será limpo no próximo ciclo. Não o apague manualmente do banco: isso perderia a informação de propriedade necessária para uma remoção segura no NextDNS.
 
+## Bloqueio rápido e exclusão
+
+Na seção **Bloqueio rápido de categorias**, tocar em **Bloquear** cria uma regra contínua. Quando a categoria já está configurada, **Gerenciar** abre a regra existente para adicionar horários, desativá-la ou ajustar outros detalhes. Categorias não aceitam cota.
+
+O botão **Excluir** de cada cartão exige confirmação. Depois do `204`, o cartão é removido e a fila durável libera o alvo no próximo ciclo de reconciliação. Em caso de falha, o cartão permanece no dashboard e pode ser tentado novamente. Não remova linhas diretamente do banco, pois isso ignoraria a fila de liberação e a auditoria.
+
 ## Retenção
 
 - eventos DNS detalhados: 30 dias;

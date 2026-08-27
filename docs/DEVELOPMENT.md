@@ -46,8 +46,8 @@ Antes do E2E local, execute `npm run build`, pois o preview serve `dist/web`.
 - autenticação: UUID não autorizado, refresh e logout;
 - HTTP: cookies, CSRF, rate limit, validação, overrides e ausência de segredos;
 - worker: precedência, tolerância de logs, drift, bloqueio em duas camadas, domínios compartilhados e propriedade de denylist;
-- E2E: login, renovação de sessão, criação individual e em lote, bloqueio temporário, edição que cancela override, múltiplas janelas, cota persistida, histórico, auditoria e dashboard.
-- mobile: catálogo, dashboard, navegação inferior e ausência de overflow em 320×720 e 375×812.
+- E2E: login, renovação de sessão, criação individual e em lote, bloqueio contínuo de categoria, exclusão confirmada, bloqueio temporário, edição que cancela override, múltiplas janelas, cota persistida, histórico, auditoria e dashboard.
+- mobile: catálogo, dashboard, categorias rápidas, alvos de toque com pelo menos 44 px, diálogo acessível, navegação inferior e ausência de overflow em 320×720 e 375×812.
 
 ## CI
 

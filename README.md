@@ -5,6 +5,7 @@ Painel privado para agenda exata e cota diária estimada por atividade DNS. A ap
 ## Funcionalidades
 
 - Regras para serviços conhecidos, categorias NextDNS e domínios personalizados.
+- Bloqueio contínuo das categorias NextDNS diretamente no dashboard com um toque; categorias configuradas abrem sua regra para edição.
 - Catálogo visual com os 43 serviços oficiais atuais, busca, filtros e logotipos locais.
 - Bloqueio amplo em duas camadas para serviços: controle nativo NextDNS e Denylist com todos os domínios oficiais conhecidos e complementos versionados.
 - Uma leitura por coleção durante a reconciliação e somente escritas divergentes, mesmo quando uma regra cobre dezenas de domínios.
@@ -12,6 +13,7 @@ Painel privado para agenda exata e cota diária estimada por atividade DNS. A ap
 - Várias janelas por dia, inclusive intervalos que atravessam a meia-noite.
 - Cotas diárias diferentes para cada dia da semana.
 - Edição completa de serviço, agenda e cota; salvar uma edição cancela a exceção temporária anterior.
+- Exclusão de qualquer regra pelo próprio cartão, com confirmação e liberação durável dos alvos gerenciados.
 - Exceções de liberação ou bloqueio por 15, 30, 60 minutos ou até um horário.
 - Histórico das consultas DNS relacionadas aos alvos controlados.
 - Auditoria de login, regras, exceções e sincronizações manuais.
@@ -28,6 +30,7 @@ Painel privado para agenda exata e cota diária estimada por atividade DNS. A ap
 - [Desenvolvimento, testes e CI](docs/DEVELOPMENT.md)
 - [Avisos e fontes de dados de terceiros](docs/THIRD_PARTY_NOTICES.md)
 - [Desenho aprovado do bloqueio amplo](docs/superpowers/specs/2026-08-26-bloqueio-amplo-servicos-design.md)
+- [Desenho aprovado das ações rápidas](docs/superpowers/specs/2026-08-26-exclusao-regras-bloqueio-rapido-categorias-design.md)
 
 ## Links oficiais e do projeto
 
@@ -94,7 +97,7 @@ O procedimento completo e os critérios de validação estão em [docs/DEPLOYMEN
 5. Exporte `ADMIN_USER_ID`, `NEXTDNS_PROFILE_ID` e `APP_IMAGE`; construa a imagem e implante:
 
    ```sh
-   docker build -t nextdns-parental-control:0.1.10 .
+   docker build -t nextdns-parental-control:0.1.11 .
    docker stack deploy -c deploy/stack.yml nextdns-parental
    ```
 

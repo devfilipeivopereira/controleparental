@@ -70,9 +70,12 @@ A precedência é fixa:
 4. falha dos logs além da tolerância de 30 minutos, apenas para regras com cota;
 5. horário;
 6. cota;
-7. liberado.
+7. bloqueio contínuo, quando agenda e cota estão desativadas;
+8. liberado.
 
 Quando agenda e cota estão ativas, ambas precisam permitir o acesso. Categorias amplas aceitam agenda, mas não cota porque não há correspondência de domínio confiável o bastante para estimar consumo permitido.
+
+Uma regra ativa sem agenda e sem cota é intencionalmente um bloqueio contínuo. O dashboard usa essa forma para bloquear uma categoria em um toque; a regra criada permanece individual e editável. Regra desativada e exceções temporárias continuam com precedência superior.
 
 Janelas noturnas são divididas internamente em dois trechos. Todo cálculo diário usa `America/Sao_Paulo`; o saldo reinicia à meia-noite local.
 
@@ -101,6 +104,7 @@ Os metadados de grupo, nome, aliases e chave de ícone ficam versionados. Os cam
 ## Economia de solicitações
 
 - `GET /api/dashboard` usa apenas PostgreSQL e o motor local de políticas; não reconcilia nem chama NextDNS.
+- Criar ou excluir uma categoria rápida faz uma única mutação HTTP local e uma atualização normal do dashboard, sem polling adicional nem chamadas NextDNS no navegador.
 - A interface atualiza o dashboard a cada 60 segundos somente enquanto a aba está visível.
 - O worker mantém uma única conexão SSE e usa checkpoint com sobreposição de cinco minutos e deduplicação.
 - Escritas remotas ocorrem apenas em transições, liberações pendentes ou divergência confirmada.
