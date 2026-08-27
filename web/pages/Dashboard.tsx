@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import { api } from "../api";
+import { QuickCategoryBlock } from "../components/QuickCategoryBlock";
 import { RuleCard } from "../components/RuleCard";
 import type { Catalog, Rule, RuleStatus } from "../types";
 
@@ -18,8 +19,10 @@ const today = new Intl.DateTimeFormat("pt-BR", {
 }).format(new Date());
 
 export function Dashboard() {
+  const navigate = useNavigate();
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [catalog, setCatalog] = useState<Catalog>({ services: [], categories: [] });
+  const [catalogError, setCatalogError] = useState("");
   const [error, setError] = useState("");
 
   const loadDashboard = useCallback(async () => {
@@ -33,7 +36,12 @@ export function Dashboard() {
 
   useEffect(() => {
     void loadDashboard();
-    void api<Catalog>("/api/catalog").then(setCatalog).catch(() => undefined);
+    void api<Catalog>("/api/catalog")
+      .then((nextCatalog) => {
+        setCatalog(nextCatalog);
+        setCatalogError("");
+      })
+      .catch(() => setCatalogError("Não foi possível carregar as categorias agora."));
     const refreshIfVisible = () => {
       if (document.visibilityState === "visible") void loadDashboard();
     };
@@ -77,6 +85,13 @@ export function Dashboard() {
           </small>
         </div>
       </section>
+      <QuickCategoryBlock
+        categories={catalog.categories}
+        rules={data?.rules ?? []}
+        {...(catalogError ? { loadError: catalogError } : {})}
+        onRefresh={loadDashboard}
+        onManage={(ruleId) => navigate(`/regras/${ruleId}`)}
+      />
       <div className="rule-grid">
         {data?.statuses.map((status) => {
           const rule = rulesById.get(status.ruleId);
