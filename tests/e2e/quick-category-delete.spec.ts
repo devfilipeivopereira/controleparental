@@ -34,6 +34,12 @@ test("bloqueia e exclui uma categoria pelo dashboard", async ({ page }) => {
 });
 
 test("mantém categorias rápidas acessíveis em 320 pixels", async ({ page }) => {
+  const invalidSvgErrors: string[] = [];
+  page.on("console", (message) => {
+    if (message.type() === "error" && message.text().includes("<path> attribute d")) {
+      invalidSvgErrors.push(message.text());
+    }
+  });
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto("/");
   await page.getByLabel("E-mail").fill("admin@example.com");
@@ -48,4 +54,5 @@ test("mantém categorias rápidas acessíveis em 320 pixels", async ({ page }) =
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
   ).toBe(true);
+  expect(invalidSvgErrors).toEqual([]);
 });
