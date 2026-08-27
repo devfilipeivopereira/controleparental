@@ -10,6 +10,7 @@ const reasons: Record<string, string> = {
   disabled: "Regra desativada",
   override_allow: "Liberação temporária",
   override_block: "Bloqueio temporário",
+  always_blocked: "Bloqueio contínuo",
   logs_degraded: "Logs indisponíveis",
   outside_schedule: "Fora do horário",
   quota_exhausted: "Cota esgotada",

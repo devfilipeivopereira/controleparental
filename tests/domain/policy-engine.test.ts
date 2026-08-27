@@ -11,6 +11,26 @@ const baseRule: PolicyRule = {
 };
 
 describe("policy engine", () => {
+  test("blocks continuously when neither schedule nor quota is enabled", () => {
+    const result = evaluatePolicy({
+      rule: {
+        ...baseRule,
+        scheduleEnabled: false,
+        quotaEnabled: false,
+        windows: [],
+        quotaByWeekday: {},
+      },
+      now: mondayEvening,
+      timezone: "America/Sao_Paulo",
+      usedMinutes: 0,
+      logsUnavailableSince: null,
+      logFailureGraceMinutes: 30,
+      override: null,
+    });
+
+    expect(result).toEqual({ blocked: true, reason: "always_blocked" });
+  });
+
   test("applies block override before allow override and normal policy", () => {
     const result = evaluatePolicy({
       rule: baseRule,

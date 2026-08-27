@@ -8,6 +8,25 @@ const days = Array.from({ length: 7 }, (_, index) => ({
 }));
 
 describe("rule input", () => {
+  test("accepts a continuous category block without schedule or quota", () => {
+    const rule = parseRuleInput({
+      name: "Jogos",
+      enabled: true,
+      scheduleEnabled: false,
+      quotaEnabled: false,
+      targets: [{ kind: "category", id: "gaming" }],
+      days: days.map((day) => ({ ...day, quotaMinutes: null, windows: [] })),
+    });
+
+    expect(rule).toEqual(
+      expect.objectContaining({
+        scheduleEnabled: false,
+        quotaEnabled: false,
+        targets: [{ kind: "category", id: "gaming" }],
+      }),
+    );
+  });
+
   test("normalizes custom domains and accepts seven day policies", () => {
     const rule = parseRuleInput({
       name: "  YouTube à noite  ",

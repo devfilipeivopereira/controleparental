@@ -41,6 +41,8 @@ Ao bloquear, o painel enviará `POST /api/rules` com:
 
 Após sucesso, o dashboard será recarregado e o botão passará a `Gerenciar`. Em erro, nenhum estado permanente será simulado e a mensagem ficará dentro da própria seção.
 
+No domínio, a combinação `enabled: true`, `scheduleEnabled: false` e `quotaEnabled: false` passa a representar explicitamente um bloqueio contínuo, com motivo `always_blocked`. Essa combinação era rejeitada anteriormente, portanto não altera o significado de nenhuma regra já persistida. Regras desativadas e liberações temporárias continuam tendo precedência sobre o bloqueio contínuo.
+
 ### Exclusão no cartão
 
 O cabeçalho do cartão terá ações `Editar` e `Excluir`. `Excluir` abrirá um diálogo modal nativo ao painel, sem executar a API imediatamente. O diálogo exibirá o nome da regra e explicará que o bloqueio será removido e os alvos serão liberados no próximo ciclo de sincronização.

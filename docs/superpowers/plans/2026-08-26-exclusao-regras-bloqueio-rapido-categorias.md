@@ -6,6 +6,8 @@
 
 **Architecture:** O frontend ganhará um módulo puro para construir o payload e indexar categorias configuradas, uma seção de ação rápida e um diálogo reutilizável. Os fluxos usarão `POST /api/rules` e `DELETE /api/rules/:id`; o backend existente continuará responsável por exclusividade, auditoria e fila durável de liberação.
 
+**Domain rule:** Uma regra ativa com `scheduleEnabled: false` e `quotaEnabled: false` representa bloqueio contínuo e produz o motivo `always_blocked`. O schema aceitará essa combinação e o motor de política a avaliará depois de desativação e exceções temporárias.
+
 **Tech Stack:** React 19, TypeScript, Express, PostgreSQL, Vitest, React DOM Server, Playwright e CSS responsivo.
 
 ---

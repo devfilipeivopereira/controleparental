@@ -29,14 +29,6 @@ function validatePolicyConfiguration(
   value: PolicyConfiguration,
   context: z.RefinementCtx,
 ): void {
-  if (!value.scheduleEnabled && !value.quotaEnabled) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "Ative pelo menos agenda ou cota",
-      path: ["scheduleEnabled"],
-    });
-  }
-
   const weekdays = new Set(value.days.map((day) => day.weekday));
   if (value.days.length !== 7 || weekdays.size !== 7) {
     context.addIssue({

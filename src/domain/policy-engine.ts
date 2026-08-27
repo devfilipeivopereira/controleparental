@@ -5,6 +5,7 @@ export type PolicyReason =
   | "disabled"
   | "override_block"
   | "override_allow"
+  | "always_blocked"
   | "logs_degraded"
   | "outside_schedule"
   | "quota_exhausted"
@@ -52,6 +53,10 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyDecision {
   }
   if (activeOverride?.mode === "allow") {
     return { blocked: false, reason: "override_allow" };
+  }
+
+  if (!input.rule.scheduleEnabled && !input.rule.quotaEnabled) {
+    return { blocked: true, reason: "always_blocked" };
   }
 
   if (input.rule.quotaEnabled) {
