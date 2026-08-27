@@ -35,7 +35,8 @@ const catalog = new CatalogService({
 const readStatuses = async () =>
   (await rules.list()).map((rule) => {
     const override = rule.override && rule.override.expiresAt > new Date() ? rule.override : null;
-    const blocked = override?.mode === "block";
+    const continuousBlock = !rule.scheduleEnabled && !rule.quotaEnabled;
+    const blocked = override ? override.mode === "block" : continuousBlock;
     return {
       ruleId: rule.id,
       name: rule.name,
@@ -44,6 +45,8 @@ const readStatuses = async () =>
         ? blocked
           ? ("override_block" as const)
           : ("override_allow" as const)
+        : continuousBlock
+          ? ("always_blocked" as const)
         : ("allowed" as const),
       usedMinutes: 0,
       limitMinutes: rule.quotaEnabled ? (rule.days[0]?.quotaMinutes ?? null) : null,

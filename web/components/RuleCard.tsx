@@ -146,7 +146,9 @@ export function RuleCard({ rule, status, service, onRefresh }: Props) {
           </div>
         </div>
       ) : (
-        <div className="schedule-only">Controle por horário</div>
+        <div className="schedule-only">
+          {rule.scheduleEnabled ? "Controle por horário" : "Bloqueio contínuo ativo"}
+        </div>
       )}
 
       {status.nextTransitionAt && (
