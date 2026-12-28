@@ -44,6 +44,101 @@ function minuteToClock(value: number): string {
   return `${String(Math.floor(value / 60)).padStart(2, "0")}:${String(value % 60).padStart(2, "0")}`;
 }
 
+interface RuleRow {
+  id: string;
+  name: string;
+  enabled: boolean;
+  schedule_enabled: boolean;
+  quota_enabled: boolean;
+  activity_window_minutes: number;
+  created_at: Date;
+  updated_at: Date;
+}
+
+interface TargetRow {
+  id: string;
+  rule_id: string;
+  kind: RuleTargetRecord["kind"];
+  external_id: string;
+  display_name: string;
+  created_by_panel: boolean;
+  last_applied_active: boolean | null;
+  last_applied_at: Date | null;
+  last_error: string | null;
+}
+
+interface DayRow {
+  rule_id: string;
+  weekday: number;
+  quota_minutes: number | null;
+}
+
+interface WindowRow {
+  rule_id: string;
+  weekday: number;
+  start_minute: number;
+  end_minute: number;
+}
+
+interface OverrideRow {
+  rule_id: string;
+  mode: "allow" | "block";
+  expires_at: Date;
+  created_by: string;
+}
+
+function groupByRule<T extends { rule_id: string }>(rows: T[]): Map<string, T[]> {
+  const grouped = new Map<string, T[]>();
+  for (const row of rows) {
+    const items = grouped.get(row.rule_id) ?? [];
+    items.push(row);
+    grouped.set(row.rule_id, items);
+  }
+  return grouped;
+}
+
+function toRuleRecord(
+  row: RuleRow,
+  targets: TargetRow[],
+  days: DayRow[],
+  windows: WindowRow[],
+  override: OverrideRow | undefined,
+): RuleRecord {
+  return {
+    id: row.id,
+    name: row.name,
+    enabled: row.enabled,
+    scheduleEnabled: row.schedule_enabled,
+    quotaEnabled: row.quota_enabled,
+    activityWindowMinutes: row.activity_window_minutes,
+    targets: targets.map((target) => ({
+      recordId: target.id,
+      kind: target.kind,
+      id: target.external_id,
+      displayName: target.display_name,
+      createdByPanel: target.created_by_panel,
+      lastAppliedActive: target.last_applied_active,
+      lastAppliedAt: target.last_applied_at,
+      lastError: target.last_error,
+    })),
+    days: days.map((day) => ({
+      weekday: day.weekday,
+      quotaMinutes: day.quota_minutes,
+      windows: windows
+        .filter((window) => window.weekday === day.weekday)
+        .map((window) => ({
+          start: minuteToClock(window.start_minute),
+          end: minuteToClock(window.end_minute),
+        })),
+    })),
+    override: override
+      ? { mode: override.mode, expiresAt: override.expires_at, createdBy: override.created_by }
+      : null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 export class RuleRepository {
   constructor(private readonly pool: Pool) {}
 
@@ -88,89 +183,64 @@ export class RuleRepository {
   }
 
   async getById(id: string): Promise<RuleRecord | null> {
-    const rules = await this.pool.query<{
-      id: string;
-      name: string;
-      enabled: boolean;
-      schedule_enabled: boolean;
-      quota_enabled: boolean;
-      activity_window_minutes: number;
-      created_at: Date;
-      updated_at: Date;
-    }>("SELECT * FROM parental_control.rules WHERE id = $1", [id]);
+    const rules = await this.pool.query<RuleRow>(
+      "SELECT * FROM parental_control.rules WHERE id = $1",
+      [id],
+    );
     const row = rules.rows[0];
     if (!row) return null;
 
     const [targets, days, windows, overrides] = await Promise.all([
-      this.pool.query<{
-        id: string;
-        kind: RuleTargetRecord["kind"];
-        external_id: string;
-        display_name: string;
-        created_by_panel: boolean;
-        last_applied_active: boolean | null;
-        last_applied_at: Date | null;
-        last_error: string | null;
-      }>("SELECT * FROM parental_control.targets WHERE rule_id = $1 ORDER BY display_name", [id]),
-      this.pool.query<{ weekday: number; quota_minutes: number | null }>(
-        "SELECT weekday, quota_minutes FROM parental_control.day_policies WHERE rule_id = $1 ORDER BY weekday",
+      this.pool.query<TargetRow>(
+        "SELECT * FROM parental_control.targets WHERE rule_id = $1 ORDER BY display_name",
         [id],
       ),
-      this.pool.query<{ weekday: number; start_minute: number; end_minute: number }>(
-        "SELECT weekday, start_minute, end_minute FROM parental_control.schedule_windows WHERE rule_id = $1 ORDER BY weekday, start_minute",
+      this.pool.query<DayRow>(
+        "SELECT rule_id, weekday, quota_minutes FROM parental_control.day_policies WHERE rule_id = $1 ORDER BY weekday",
         [id],
       ),
-      this.pool.query<{ mode: "allow" | "block"; expires_at: Date; created_by: string }>(
-        "SELECT mode, expires_at, created_by FROM parental_control.overrides WHERE rule_id = $1",
+      this.pool.query<WindowRow>(
+        "SELECT rule_id, weekday, start_minute, end_minute FROM parental_control.schedule_windows WHERE rule_id = $1 ORDER BY weekday, start_minute",
+        [id],
+      ),
+      this.pool.query<OverrideRow>(
+        "SELECT rule_id, mode, expires_at, created_by FROM parental_control.overrides WHERE rule_id = $1",
         [id],
       ),
     ]);
 
-    return {
-      id: row.id,
-      name: row.name,
-      enabled: row.enabled,
-      scheduleEnabled: row.schedule_enabled,
-      quotaEnabled: row.quota_enabled,
-      activityWindowMinutes: row.activity_window_minutes,
-      targets: targets.rows.map((target) => ({
-        recordId: target.id,
-        kind: target.kind,
-        id: target.external_id,
-        displayName: target.display_name,
-        createdByPanel: target.created_by_panel,
-        lastAppliedActive: target.last_applied_active,
-        lastAppliedAt: target.last_applied_at,
-        lastError: target.last_error,
-      })),
-      days: days.rows.map((day) => ({
-        weekday: day.weekday,
-        quotaMinutes: day.quota_minutes,
-        windows: windows.rows
-          .filter((window) => window.weekday === day.weekday)
-          .map((window) => ({
-            start: minuteToClock(window.start_minute),
-            end: minuteToClock(window.end_minute),
-          })),
-      })),
-      override: overrides.rows[0]
-        ? {
-            mode: overrides.rows[0].mode,
-            expiresAt: overrides.rows[0].expires_at,
-            createdBy: overrides.rows[0].created_by,
-          }
-        : null,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    };
+    return toRuleRecord(row, targets.rows, days.rows, windows.rows, overrides.rows[0]);
   }
 
+  /** Carrega todas as regras com cinco consultas fixas, independentemente da quantidade. */
   async list(): Promise<RuleRecord[]> {
-    const ids = await this.pool.query<{ id: string }>(
-      "SELECT id FROM parental_control.rules ORDER BY name",
-    );
-    return (await Promise.all(ids.rows.map((row) => this.getById(row.id)))).filter(
-      (rule): rule is RuleRecord => rule !== null,
+    const [rules, targets, days, windows, overrides] = await Promise.all([
+      this.pool.query<RuleRow>("SELECT * FROM parental_control.rules ORDER BY name"),
+      this.pool.query<TargetRow>(
+        "SELECT * FROM parental_control.targets ORDER BY display_name",
+      ),
+      this.pool.query<DayRow>(
+        "SELECT rule_id, weekday, quota_minutes FROM parental_control.day_policies ORDER BY weekday",
+      ),
+      this.pool.query<WindowRow>(
+        "SELECT rule_id, weekday, start_minute, end_minute FROM parental_control.schedule_windows ORDER BY weekday, start_minute",
+      ),
+      this.pool.query<OverrideRow>(
+        "SELECT rule_id, mode, expires_at, created_by FROM parental_control.overrides",
+      ),
+    ]);
+    const targetsByRule = groupByRule(targets.rows);
+    const daysByRule = groupByRule(days.rows);
+    const windowsByRule = groupByRule(windows.rows);
+    const overrideByRule = new Map(overrides.rows.map((row) => [row.rule_id, row]));
+    return rules.rows.map((row) =>
+      toRuleRecord(
+        row,
+        targetsByRule.get(row.id) ?? [],
+        daysByRule.get(row.id) ?? [],
+        windowsByRule.get(row.id) ?? [],
+        overrideByRule.get(row.id),
+      ),
     );
   }
 

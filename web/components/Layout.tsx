@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
-import { NavLink, Outlet, useNavigate } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { Navigate, NavLink, Outlet, useNavigate } from "react-router-dom";
 
-import { api } from "../api";
+import { api, ApiError, onSessionExpired } from "../api";
 
 const desktopLinks: Array<[string, string]> = [
   ["/", "Visão geral"],
@@ -32,21 +32,72 @@ function NavIcon({ name }: { name: (typeof mobileLinks)[number]["icon"] }) {
   );
 }
 
-export function Layout() {
+/** Encerra a sessão no servidor quando possível e sempre volta para o login. */
+export function useLogout() {
   const navigate = useNavigate();
-  const [ready, setReady] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const logout = useCallback(async () => {
+    if (leaving) return;
+    setLeaving(true);
+    try {
+      await api("/api/auth/logout", { method: "POST", timeoutMs: 10_000 });
+    } catch {
+      // Mesmo sem resposta do servidor o painel sai; os cookies expiram ou são limpos depois.
+    } finally {
+      setLeaving(false);
+      navigate("/login", { replace: true });
+    }
+  }, [leaving, navigate]);
+  return { logout, leaving };
+}
+
+export function Layout() {
+  const { logout, leaving } = useLogout();
+  const [state, setState] = useState<"checking" | "ready" | "error" | "expired">("checking");
+  const [message, setMessage] = useState("");
+
+  // Confere a sessão só ao abrir o painel (ou ao tentar de novo). Depois disso cada chamada
+  // à API valida o acesso e, se a sessão acabar, onSessionExpired leva ao login. Revalidar a
+  // cada navegação desmontava a página aberta e repetia todas as consultas.
+  const verify = useCallback(async () => {
+    setState("checking");
+    try {
+      await api("/api/auth/me");
+      setState("ready");
+    } catch (caught) {
+      if (caught instanceof ApiError && caught.status === 401) {
+        setState("expired");
+        return;
+      }
+      setMessage(caught instanceof Error ? caught.message : "Não foi possível confirmar o acesso.");
+      setState("error");
+    }
+  }, []);
+
   useEffect(() => {
-    void api("/api/auth/me")
-      .then(() => setReady(true))
-      .catch(() => navigate("/login", { replace: true }));
-  }, [navigate]);
+    void verify();
+  }, [verify]);
+  useEffect(() => onSessionExpired(() => setState("expired")), []);
 
-  async function logout() {
-    await api("/api/auth/logout", { method: "POST" });
-    navigate("/login");
+  if (state === "expired") return <Navigate to="/login" replace />;
+  if (state === "checking") return <div className="app-loading">Verificando acesso…</div>;
+  if (state === "error") {
+    return (
+      <div className="app-loading">
+        <section className="access-error" role="alert">
+          <p className="eyebrow">CONEXÃO</p>
+          <h1>Não foi possível abrir o painel</h1>
+          <p className="muted">{message}</p>
+          <div className="access-error-actions">
+            <button className="primary" onClick={() => void verify()}>Tentar novamente</button>
+            <button className="quiet" onClick={() => void logout()} disabled={leaving}>
+              {leaving ? "Saindo…" : "Sair"}
+            </button>
+          </div>
+        </section>
+      </div>
+    );
   }
-
-  if (!ready) return <div className="app-loading">Verificando acesso…</div>;
   return (
     <div className="shell">
       <aside className="sidebar">
@@ -59,8 +110,24 @@ export function Layout() {
             <NavLink key={to} to={to} end={to === "/"}>{label}</NavLink>
           ))}
         </nav>
-        <button className="quiet logout" onClick={logout}>Sair com segurança</button>
+        <button className="quiet logout" onClick={() => void logout()} disabled={leaving}>
+          {leaving ? "Saindo…" : "Sair com segurança"}
+        </button>
       </aside>
+      <header className="mobile-top">
+        <div className="mobile-brand">
+          <span className="brand-mark" aria-hidden="true">T</span>
+          <strong>Tempo de Casa</strong>
+        </div>
+        <button
+          className="quiet mobile-logout"
+          onClick={() => void logout()}
+          disabled={leaving}
+          aria-label="Sair do painel"
+        >
+          {leaving ? "Saindo…" : "Sair"}
+        </button>
+      </header>
       <main className="main"><Outlet /></main>
       <nav className="mobile-nav" aria-label="Navegação principal">
         {mobileLinks.map(({ to, label, icon }) => (

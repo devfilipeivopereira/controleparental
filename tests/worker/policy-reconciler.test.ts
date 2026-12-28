@@ -367,9 +367,11 @@ describe("PolicyReconciler", () => {
       },
       "11111111-1111-4111-8111-111111111111",
     );
+    // A fila de liberação grava now() real; a reconciliação precisa acontecer depois disso.
+    const reconcileAt = new Date(Date.now() + 60_000);
     await rules.setOverride(serviceRule.id, {
       mode: "block",
-      expiresAt: new Date("2026-08-28T16:00:00Z"),
+      expiresAt: new Date(reconcileAt.getTime() + 24 * 60 * 60_000),
       createdBy: "11111111-1111-4111-8111-111111111111",
     });
     const domainRule = await rules.create(
@@ -410,7 +412,7 @@ describe("PolicyReconciler", () => {
       logFailureGraceMinutes: 30,
     });
 
-    await reconciler.reconcile(new Date("2026-08-27T15:01:00Z"));
+    await reconciler.reconcile(reconcileAt);
 
     expect(removeCreatedDomain).not.toHaveBeenCalled();
     expect(await rules.listPendingTargetReleases(new Date("2030-01-01T00:00:00Z"))).toEqual([]);
@@ -624,5 +626,51 @@ describe("PolicyReconciler", () => {
       ) => Promise<unknown>
     )(oneHourLater, { forceDrift: true });
     expect(setTargetStateDetailed).toHaveBeenCalledTimes(1);
+  });
+
+  test("never overlaps runs and coalesces requests made during a run", async () => {
+    await rules.create(
+      { ...input, quotaEnabled: false, days: input.days.map((day) => ({ ...day, quotaMinutes: null })) },
+      "11111111-1111-4111-8111-111111111111",
+    );
+    let active = 0;
+    let maxActive = 0;
+    let runs = 0;
+    let release!: () => void;
+    const firstRunGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const syncTargetStates = vi.fn(async (requests: ManagedTargetStateRequest[]) => {
+      runs += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      if (runs === 1) await firstRunGate;
+      active -= 1;
+      return successfulBatch(requests);
+    });
+    const reconciler = new PolicyReconciler({
+      ruleRepository: rules,
+      usageRepository: usage,
+      syncRepository: sync,
+      serviceDomains,
+      getServiceDomains: async () =>
+        new Map([["youtube", [{ domain: "youtube.com", source: "official" as const }]]]),
+      nextDns: { setTargetState: vi.fn().mockResolvedValue(false), syncTargetStates },
+      timezone: "America/Sao_Paulo",
+      logFailureGraceMinutes: 30,
+    });
+
+    const first = reconciler.reconcile(undefined, { forceDrift: true });
+    await vi.waitFor(() => expect(runs).toBe(1));
+    const queued = [
+      reconciler.reconcile(undefined, { forceDrift: true }),
+      reconciler.reconcile(undefined, { forceDrift: true }),
+      reconciler.reconcile(undefined, { forceDrift: true }),
+    ];
+    release();
+    await Promise.all([first, ...queued]);
+
+    expect(maxActive).toBe(1);
+    expect(runs).toBe(2);
   });
 });

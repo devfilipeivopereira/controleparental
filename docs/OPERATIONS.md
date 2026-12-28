@@ -21,9 +21,18 @@ docker service logs --since 30m nextdns-parental_app
 docker stats --no-stream
 ```
 
-Os logs da aplicação não devem conter chaves, senhas ou tokens. O driver `json-file` limita cada arquivo a 10 MiB e mantém três arquivos.
+Os logs da aplicação são linhas JSON (`time`, `level`, `message` e campos) e não devem conter chaves, senhas ou tokens. Falhas repetitivas (Supabase indisponível, stream de logs, pool do banco) são registradas no máximo uma vez por minuto. Ajuste o detalhamento com `LOG_LEVEL` (`debug`, `info`, `warn`, `error`). O driver `json-file` limita cada arquivo a 10 MiB e mantém três arquivos.
 
-O healthcheck encerra explicitamente após a resposta, aceita até 15 segundos sob o limite de CPU e usa `restart_policy.condition=any`. Assim, uma task que o Swarm encerre após ficar unhealthy é recriada mesmo quando o processo Node conclui o desligamento com código `0`.
+```sh
+docker service logs --since 1h nextdns-parental_app 2>&1 | grep '"level":"error"'
+```
+
+O healthcheck usa `wget` contra `/health` (bem mais leve que iniciar outro processo Node), intervalo de 30 s, prazo de 10 s, 5 tentativas e 90 s de tolerância na partida. A política `restart_policy.condition=any` (sem limite de tentativas) recria a task mesmo quando o Node encerra com código `0`. O processo também:
+
+- tenta conectar ao banco e aplicar migrações por até ~2 minutos antes de desistir (útil quando o Supabase reinicia junto);
+- não cai quando uma conexão ociosa do PostgreSQL é encerrada;
+- usa keep-alive HTTP maior que o do Traefik, evitando 502 esporádicos;
+- encerra com elegância em até 8 s ao receber `SIGTERM` (`stop_grace_period: 20s`).
 
 ## Estados de sincronização
 
@@ -33,9 +42,21 @@ O healthcheck encerra explicitamente após a resposta, aceita até 15 segundos s
 
 Regras apenas de horário continuam sendo avaliadas normalmente durante falha de logs. Regras com cota toleram 30 minutos a partir da perda real; depois tentam bloquear até que o backfill recupere o intervalo.
 
+## Sessões
+
+O cookie de acesso vale no máximo 12 horas e é renovado automaticamente pelo refresh, que mantém a sessão por 30 dias desde o último uso. O botão **Sair** fica no menu lateral, no cabeçalho do celular e em **Ajustes → Sessão deste aparelho**; ele sempre volta ao login, mesmo sem conexão com o Supabase.
+
+Se o Supabase Auth estiver fora do ar, quem já estava usando o painel continua por até 15 minutos; os demais veem "Não foi possível confirmar o acesso" com a opção **Tentar novamente**, sem perder a sessão.
+
+## Catálogo de serviços
+
+O catálogo é servido da memória/banco imediatamente e atualizado em segundo plano. Se o GitHub limitar as requisições (HTTP 403/429), a próxima tentativa respeita o horário de liberação informado e um recuo exponencial de 30 minutos até 24 horas, sem repetir chamadas a cada requisição.
+
 ## Checkpoint e reconexão
 
 O coletor retoma do último evento persistido menos cinco minutos. O intervalo sobreposto é intencional e seguro porque cada evento recebe fingerprint SHA-256 e inserção idempotente. Depois do backfill, o stream SSE usa o último `stream.id` conhecido.
+
+O checkpoint é gravado no máximo a cada 15 segundos durante o stream (e sempre ao encerrar). Se o stream ficar 4 minutos sem dados, ele é reaberto; falhas consecutivas aguardam de 5 segundos a 5 minutos (recuo exponencial).
 
 Em uma instalação nova sem regras, o primeiro backfill cobre somente cinco minutos. A paginação encerra na primeira página vazia, ainda que o NextDNS retorne outro cursor. Não use sincronização manual repetitiva: em operação normal, a conexão SSE persistente recebe os novos eventos sem polling.
 

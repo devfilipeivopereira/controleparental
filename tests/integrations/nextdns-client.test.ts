@@ -260,4 +260,40 @@ describe("NextDnsClient", () => {
       expect.objectContaining({ domain: "youtube.com", streamId: "event-2" }),
     ]);
   });
+
+  test("ends a silent stream quietly so the ingestor can reconnect", async () => {
+    const baseUrl = await fakeApi((_request, response) => {
+      response.setHeader("content-type", "text/event-stream");
+      response.write(
+        'id: event-1\ndata: {"timestamp":"2026-08-24T13:00:00Z","domain":"youtube.com","status":"default"}\n\n',
+      );
+      // A conexão fica aberta sem enviar mais nada, como após uma queda silenciosa de rede.
+    });
+    const client = new NextDnsClient({
+      apiKey: "secret",
+      profileId: "abc123",
+      baseUrl,
+      streamIdleTimeoutMs: 200,
+    });
+    const startedAt = Date.now();
+    const events = [];
+    for await (const event of client.streamLogs(null, new AbortController().signal)) {
+      events.push(event);
+    }
+
+    expect(events).toEqual([expect.objectContaining({ streamId: "event-1" })]);
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+  });
+
+  test("retries a network failure before giving up", async () => {
+    const client = new NextDnsClient({
+      apiKey: "secret",
+      profileId: "abc123",
+      baseUrl: "http://127.0.0.1:9",
+      retryDelayMs: 0,
+    });
+
+    await expect(client.getProfile()).rejects.toThrow("NextDNS inacessível");
+  });
 });
+

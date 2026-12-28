@@ -61,8 +61,17 @@ interface EvaluatedRule {
   status: RuleStatus;
 }
 
+interface ReconcileRequest {
+  now: Date | undefined;
+  forceDrift: boolean;
+  resolve(statuses: RuleStatus[]): void;
+  reject(error: unknown): void;
+}
+
 export class PolicyReconciler {
   private static readonly DRIFT_CHECK_INTERVAL_MS = 6 * 60 * 60_000;
+  private readonly queue: ReconcileRequest[] = [];
+  private draining = false;
 
   constructor(private readonly options: PolicyReconcilerOptions) {}
 
@@ -70,9 +79,45 @@ export class PolicyReconciler {
     return (await this.evaluateRules(now)).map((context) => context.status);
   }
 
-  async reconcile(
-    now = new Date(),
-    options: { forceDrift?: boolean } = {},
+  /**
+   * Aplica as regras no NextDNS. Execuções nunca se sobrepõem: pedidos feitos durante uma
+   * execução são agrupados em uma única execução seguinte, que enxerga o estado mais recente.
+   * Assim o timer, as alterações do painel e a sincronização manual não disputam o mesmo alvo.
+   */
+  reconcile(now?: Date, options: { forceDrift?: boolean } = {}): Promise<RuleStatus[]> {
+    return new Promise<RuleStatus[]>((resolve, reject) => {
+      this.queue.push({ now, forceDrift: Boolean(options.forceDrift), resolve, reject });
+      if (!this.draining) void this.drain();
+    });
+  }
+
+  private async drain(): Promise<void> {
+    this.draining = true;
+    try {
+      while (this.queue.length > 0) {
+        const batch = this.queue.splice(0);
+        const explicitNow = batch.reduce<Date | undefined>(
+          (latest, request) =>
+            request.now && (!latest || request.now > latest) ? request.now : latest,
+          undefined,
+        );
+        try {
+          const statuses = await this.reconcileNow(explicitNow ?? new Date(), {
+            forceDrift: batch.some((request) => request.forceDrift),
+          });
+          for (const request of batch) request.resolve(statuses);
+        } catch (error) {
+          for (const request of batch) request.reject(error);
+        }
+      }
+    } finally {
+      this.draining = false;
+    }
+  }
+
+  private async reconcileNow(
+    now: Date,
+    options: { forceDrift?: boolean },
   ): Promise<RuleStatus[]> {
     await this.releasePendingTargets(now);
     const contexts = await this.evaluateRules(now);

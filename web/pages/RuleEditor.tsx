@@ -323,7 +323,11 @@ export function RuleEditor() {
         )}
 
         {error && <div className="error-box" role="alert">{error}</div>}
-        <footer className="form-actions editor-actions">
+        {/* Na escolha de serviços o catálogo já tem a própria barra fixa ("Configurar…");
+            duas barras fixas se sobrepunham no celular e cobriam esse botão. */}
+        <footer
+          className={`form-actions editor-actions${step === 1 && mode === "services" ? " editor-actions-static" : ""}`}
+        >
           <button
             type="button"
             className="quiet"

@@ -10,15 +10,17 @@ O navegador nunca se conecta diretamente ao NextDNS ou PostgreSQL. Ele conversa 
 - autorização adicional por igualdade exata com `ADMIN_USER_ID`;
 - access e refresh tokens em cookies `HttpOnly`;
 - cookies `Secure` e `SameSite=Strict` em produção;
-- refresh automático limitado a uma tentativa por requisição;
-- logout revoga a sessão no Supabase e remove todos os cookies;
-- dez tentativas de login por IP a cada 15 minutos.
+- o cookie de acesso dura no máximo 12 horas, mesmo que o Supabase emita tokens mais longos; o refresh e o CSRF formam uma janela deslizante de 30 dias renovada a cada refresh;
+- o refresh preserva o token CSRF (renovado apenas no login) e é feito uma única vez para várias abas ou requisições simultâneas;
+- a validação do token é reaproveitada por 60 segundos; se o Supabase Auth ficar indisponível, sessões já validadas continuam por até 15 minutos e as demais recebem HTTP 503 sem perder os cookies;
+- logout nunca falha: não exige token de acesso nem CSRF (apenas mesma origem), revoga somente a sessão deste aparelho (`scope=local`) quando possível e sempre remove os cookies;
+- dez tentativas de login **recusadas** por IP a cada 15 minutos (logins bem-sucedidos não contam).
 
 Uma conta Supabase válida que não corresponda ao UUID configurado recebe acesso negado.
 
 ## CSRF e navegador
 
-O sistema usa double-submit cookie. Operações mutáveis precisam do cookie `pc_csrf` e do header `x-csrf-token` com comparação constante. A política CSP limita scripts, estilos, imagens e conexões à própria origem; frames e objetos são bloqueados.
+O sistema usa double-submit cookie. Operações mutáveis precisam do cookie `pc_csrf` e do header `x-csrf-token` com comparação constante. Se o cookie CSRF se perder, a API responde `403` com `code: "csrf_invalid"`; o frontend renova a sessão e repete a operação uma vez. Login, refresh, logout e todas as rotas mutáveis também recusam requisições de outra origem (`Sec-Fetch-Site: cross-site` ou `Origin` diferente do `Host`). A política CSP limita scripts, estilos, imagens e conexões à própria origem; frames e objetos são bloqueados.
 
 Tokens não são armazenados em `localStorage` ou `sessionStorage`.
 
@@ -54,7 +56,7 @@ Migrações rodam em transação e são registradas por nome de arquivo. Dataset
 - processo executado como usuário `node`;
 - filesystem raiz read-only;
 - `/tmp` em tmpfs de 16 MiB;
-- limite de 0,25 CPU e 256 MiB;
+- limite de 1 CPU e 256 MiB (reserva de 0,1 CPU e 96 MiB);
 - apenas rede overlay externa `FilipeNet`;
 - nenhuma porta publicada;
 - HTTPS terminado pelo Traefik.

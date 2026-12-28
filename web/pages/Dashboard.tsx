@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { api } from "../api";
@@ -34,16 +34,24 @@ export function Dashboard() {
     }
   }, []);
 
+  const catalogLoaded = useRef(false);
+  const loadCatalog = useCallback(async () => {
+    try {
+      setCatalog(await api<Catalog>("/api/catalog"));
+      setCatalogError("");
+      catalogLoaded.current = true;
+    } catch {
+      setCatalogError("Não foi possível carregar as categorias agora.");
+    }
+  }, []);
+
   useEffect(() => {
     void loadDashboard();
-    void api<Catalog>("/api/catalog")
-      .then((nextCatalog) => {
-        setCatalog(nextCatalog);
-        setCatalogError("");
-      })
-      .catch(() => setCatalogError("Não foi possível carregar as categorias agora."));
+    void loadCatalog();
     const refreshIfVisible = () => {
-      if (document.visibilityState === "visible") void loadDashboard();
+      if (document.visibilityState !== "visible") return;
+      void loadDashboard();
+      if (!catalogLoaded.current) void loadCatalog();
     };
     const timer = window.setInterval(refreshIfVisible, 60_000);
     document.addEventListener("visibilitychange", refreshIfVisible);
@@ -51,7 +59,25 @@ export function Dashboard() {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshIfVisible);
     };
-  }, [loadDashboard]);
+  }, [loadDashboard, loadCatalog]);
+
+  // Alterações respondem antes de o NextDNS terminar de aplicá-las; enquanto houver
+  // cartões "Aplicando", a tela confere de novo em poucos segundos (por até dois minutos).
+  const pendingPolls = useRef(0);
+  const hasPending = Boolean(data?.statuses.some((status) => status.appliedState === "pending"));
+  useEffect(() => {
+    if (!hasPending) {
+      pendingPolls.current = 0;
+      return;
+    }
+    if (pendingPolls.current >= 24) return;
+    const timer = window.setTimeout(() => {
+      if (document.visibilityState !== "visible") return;
+      pendingPolls.current += 1;
+      void loadDashboard();
+    }, 5_000);
+    return () => window.clearTimeout(timer);
+  }, [hasPending, data, loadDashboard]);
 
   const servicesById = useMemo(
     () => new Map(catalog.services.map((service) => [service.id, service])),

@@ -12,18 +12,30 @@ beforeAll(async () => {
 });
 
 describe("container resilience", () => {
-  test("allows fifteen seconds for health checks under the CPU limit", () => {
-    expect(dockerfile).toMatch(/HEALTHCHECK[^\n]*--timeout=15s/);
-    expect(stack).toMatch(/healthcheck:[\s\S]*?timeout: 15s/);
+  test("probes health with busybox wget instead of starting another Node process", () => {
+    expect(dockerfile).toMatch(/HEALTHCHECK[\s\S]*?CMD wget -q -O \/dev\/null -T 5 http:\/\/127\.0\.0\.1:3000\/health/);
+    expect(dockerfile).not.toMatch(/HEALTHCHECK[\s\S]*?CMD node/);
+    expect(stack).toMatch(/healthcheck:\s*\n\s*test: \["CMD", "wget"/);
   });
 
-  test("exits immediately after a successful health response", () => {
-    const explicitExit = "then(r=>process.exit(r.ok?0:1))";
-    expect(dockerfile).toContain(explicitExit);
-    expect(stack).toContain(explicitExit);
+  test("tolerates slow starts and transient probe failures before killing the task", () => {
+    expect(dockerfile).toMatch(/--start-period=90s/);
+    expect(dockerfile).toMatch(/--retries=5/);
+    expect(stack).toMatch(/healthcheck:[\s\S]*?retries: 5/);
+    expect(stack).toMatch(/healthcheck:[\s\S]*?start_period: 90s/);
   });
 
-  test("recreates a task that Swarm stops after an unhealthy result", () => {
+  test("recreates the task indefinitely after unhealthy results or crashes", () => {
     expect(stack).toMatch(/restart_policy:[\s\S]*?condition: any/);
+    expect(stack).not.toMatch(/^\s*max_attempts:/m);
+  });
+
+  test("gives the process enough CPU to avoid constant throttling", () => {
+    const limit = /limits:\s*\n\s*cpus: "([\d.]+)"/.exec(stack);
+    expect(Number(limit?.[1])).toBeGreaterThanOrEqual(0.5);
+  });
+
+  test("allows a graceful shutdown before Swarm kills the container", () => {
+    expect(stack).toMatch(/stop_grace_period: 20s/);
   });
 });

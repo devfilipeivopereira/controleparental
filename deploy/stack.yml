@@ -2,8 +2,9 @@ version: "3.9"
 
 services:
   app:
-    image: ${APP_IMAGE:-nextdns-parental-control:0.1.11}
+    image: ${APP_IMAGE:-nextdns-parental-control:0.2.0}
     read_only: true
+    stop_grace_period: 20s
     networks:
       - FilipeNet
     environment:
@@ -32,27 +33,31 @@ services:
     tmpfs:
       - /tmp:size=16m,mode=1777
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "-T", "5", "http://127.0.0.1:3000/health"]
       interval: 30s
-      timeout: 15s
-      retries: 3
-      start_period: 20s
+      timeout: 10s
+      retries: 5
+      start_period: 90s
     deploy:
       replicas: 1
       placement:
         constraints:
           - node.role == manager
       resources:
+        # Uso médio fica abaixo de 10% de um núcleo, mas com limite de 0,25 a task passava
+        # mais da metade dos períodos estrangulada e respondia com atraso.
         limits:
-          cpus: "0.25"
+          cpus: "1.0"
           memory: 256M
         reservations:
+          cpus: "0.10"
           memory: 96M
+      # Sem max_attempts: depois de uma queda do banco ou do host, o Swarm continua
+      # recriando a task até ela estabilizar, em vez de desistir após cinco tentativas.
       restart_policy:
         condition: any
-        delay: 5s
-        max_attempts: 5
-        window: 60s
+        delay: 10s
+        window: 120s
       update_config:
         parallelism: 1
         order: start-first

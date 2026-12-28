@@ -7,7 +7,10 @@
 - A rota `/health` é pública; todas as demais rotas de negócio exigem autenticação.
 - Access token e refresh token ficam em cookies `HttpOnly`, `Secure` e `SameSite=Strict`.
 - Requisições mutáveis devem enviar `x-csrf-token` com o valor do cookie legível `pc_csrf`.
-- O frontend tenta renovar a sessão uma vez ao receber HTTP 401.
+- O frontend tenta renovar a sessão uma vez ao receber HTTP 401 (ou 403 `csrf_invalid`) e repete a requisição.
+- Erros de sessão trazem `code`: `session_expired` (401, faça login de novo), `auth_unavailable` (503, Supabase Auth temporariamente indisponível; os cookies são mantidos), `csrf_invalid` (403) e `origin_forbidden` (403).
+- Falhas temporárias de banco ou rede retornam HTTP 503 com `code: "unavailable"`.
+- Respostas de `/api` usam `Cache-Control: no-store`.
 - Erros de validação retornam HTTP 400 com `error` e, quando aplicável, `issues`.
 
 ## Autenticação
@@ -15,8 +18,8 @@
 | Método | Rota | Descrição |
 | --- | --- | --- |
 | `POST` | `/api/auth/login` | Autentica e cria os cookies de sessão |
-| `POST` | `/api/auth/refresh` | Renova os cookies usando o refresh token |
-| `POST` | `/api/auth/logout` | Revoga e remove a sessão |
+| `POST` | `/api/auth/refresh` | Renova os cookies usando o refresh token (não exige CSRF) |
+| `POST` | `/api/auth/logout` | Sempre responde 204 e remove os cookies; revoga a sessão deste aparelho quando possível |
 | `GET` | `/api/auth/me` | Retorna o usuário administrativo autenticado |
 
 Login:
@@ -147,7 +150,9 @@ Para alvos `service`, criar, atualizar, desativar ou excluir aciona reconciliaç
 | --- | --- | --- |
 | `GET` | `/api/integration/status` | Checkpoint e saúde da coleta |
 | `POST` | `/api/integration/test` | Testa perfil e verifica pré-requisitos de logs |
-| `POST` | `/api/integration/sync` | Executa backfill e reconciliação imediatamente |
+| `POST` | `/api/integration/sync` | Executa backfill e reconciliação; responde `202` com `completed: false` se continuar em segundo plano após 15 s |
+
+Criar, editar, excluir regras e exceções respondem em até cerca de 8 segundos: a aplicação no NextDNS continua em segundo plano e o cartão mostra "Aplicando" até concluir. Reconciliações simultâneas são enfileiradas e agrupadas, nunca executadas em paralelo.
 
 O teste informa apenas se os logs estão habilitados e se os domínios estão visíveis. Chaves, ID do perfil e credenciais nunca são devolvidos ao navegador.
 

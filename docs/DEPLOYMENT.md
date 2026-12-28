@@ -64,9 +64,9 @@ docker secret ls --format '{{.Name}}'
 ## Imagem e stack
 
 ```sh
-docker build -t nextdns-parental-control:0.1.11 .
+docker build -t nextdns-parental-control:0.2.0 .
 
-export APP_IMAGE=nextdns-parental-control:0.1.11
+export APP_IMAGE=nextdns-parental-control:0.2.0
 export ADMIN_USER_ID=UUID_DO_ADMIN
 export NEXTDNS_PROFILE_ID=ID_DO_PERFIL
 

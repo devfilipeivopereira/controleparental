@@ -11,6 +11,10 @@ import { RuleRepository } from "../../src/db/rule-repository.js";
 import { SyncRepository } from "../../src/db/sync-repository.js";
 import { UsageRepository } from "../../src/db/usage-repository.js";
 import { createApp } from "../../src/http/app.js";
+import {
+  AuthRejectedError,
+  AuthUnavailableError,
+} from "../../src/integrations/supabase-auth.js";
 
 const adminId = "11111111-1111-4111-8111-111111111111";
 const baseRule = {
@@ -56,6 +60,7 @@ function makeApp(
     reconcile?: ReturnType<typeof vi.fn>;
   } = {},
   staticDirectory?: string,
+  authOverrides: { login?: ReturnType<typeof vi.fn> } = {},
 ) {
   const rules = new RuleRepository(pool);
   const usage = new UsageRepository(pool);
@@ -80,6 +85,7 @@ function makeApp(
       }),
       logout: vi.fn().mockResolvedValue(undefined),
       getUser,
+      ...authOverrides,
     },
     rules,
     usage,
@@ -305,15 +311,33 @@ describe("HTTP app security and API", () => {
       .expect(200);
   });
 
-  test("rate limits repeated login attempts and validates request bodies", async () => {
-    const app = makeApp();
+  test("rate limits failed login attempts and validates request bodies", async () => {
+    const login = vi.fn(async (_email: string, password: string) => {
+      if (password !== "very-secret") throw new AuthRejectedError("Invalid login credentials", 400);
+      return {
+        accessToken: "access-token",
+        refreshToken: "refresh-token",
+        expiresIn: 3600,
+        userId: adminId,
+        email: "admin@example.com",
+      };
+    });
+    const app = makeApp(undefined, undefined, {}, undefined, { login });
     await request(app).post("/api/auth/login").send({ email: "not-an-email", password: "short" }).expect(400);
+    // Entrar com sucesso em vários aparelhos não bloqueia o responsável.
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      await request(app)
+        .post("/api/auth/login")
+        .set("x-forwarded-for", "198.51.100.23")
+        .send({ email: "admin@example.com", password: "very-secret" })
+        .expect(200);
+    }
     for (let attempt = 0; attempt < 10; attempt += 1) {
       await request(app)
         .post("/api/auth/login")
         .set("x-forwarded-for", "198.51.100.22")
-        .send({ email: "admin@example.com", password: "very-secret" })
-        .expect(200);
+        .send({ email: "admin@example.com", password: "wrong-password" })
+        .expect(401);
     }
     await request(app)
       .post("/api/auth/login")
@@ -372,5 +396,245 @@ describe("HTTP app security and API", () => {
     expect(
       await repository.listPendingTargetReleases(new Date("2030-08-25T12:00:00Z")),
     ).toEqual([expect.objectContaining({ kind: "service", externalId: "youtube" })]);
+  });
+});
+
+describe("session lifecycle", () => {
+  const session = {
+    accessToken: "access-token",
+    refreshToken: "refresh-token",
+    expiresIn: 31_536_000,
+    userId: adminId,
+    email: "admin@example.com",
+  };
+
+  function jwt(claims: Record<string, unknown>): string {
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    return `${encode({ alg: "HS256", typ: "JWT" })}.${encode(claims)}.signature`;
+  }
+
+  function buildApp(overrides: {
+    getUser?: ReturnType<typeof vi.fn>;
+    refresh?: ReturnType<typeof vi.fn>;
+    logout?: ReturnType<typeof vi.fn>;
+    reconcile?: ReturnType<typeof vi.fn>;
+    session?: { freshMs?: number; graceMs?: number };
+    reconcileBudgetMs?: number;
+  } = {}) {
+    const auth = {
+      login: vi.fn().mockResolvedValue(session),
+      refresh: overrides.refresh ?? vi.fn().mockResolvedValue({
+        ...session,
+        accessToken: "new-access",
+        refreshToken: "new-refresh",
+      }),
+      logout: overrides.logout ?? vi.fn().mockResolvedValue(undefined),
+      getUser: overrides.getUser ?? vi.fn().mockResolvedValue({ id: adminId, email: "admin@example.com" }),
+    };
+    const app = createApp({
+      production: true,
+      publicBaseUrl: "https://dns.filipeivopereira.com",
+      auth,
+      rules: new RuleRepository(pool),
+      usage: new UsageRepository(pool),
+      sync: new SyncRepository(pool),
+      catalog: { getCatalog: vi.fn().mockResolvedValue({ services: [], categories: [], sourceCommit: null, refreshedAt: new Date(), source: "database" }) },
+      reconciler: {
+        getStatuses: vi.fn().mockResolvedValue([]),
+        reconcile: overrides.reconcile ?? vi.fn().mockResolvedValue([]),
+      },
+      nextDns: { getProfile: vi.fn().mockResolvedValue({}) },
+      syncNow: vi.fn().mockResolvedValue(undefined),
+      ...(overrides.session ? { session: overrides.session } : {}),
+      ...(overrides.reconcileBudgetMs !== undefined ? { reconcileBudgetMs: overrides.reconcileBudgetMs } : {}),
+    });
+    return { app, auth };
+  }
+
+  function cookiesOf(response: request.Response): string {
+    return ((response.headers["set-cookie"] as unknown as string[] | undefined) ?? []).join("\n");
+  }
+
+  test("logs out without any valid token and always clears every session cookie", async () => {
+    const { app, auth } = buildApp();
+    const response = await request(app).post("/api/auth/logout").expect(204);
+    const cleared = cookiesOf(response);
+    expect(cleared).toMatch(/pc_access=;/);
+    expect(cleared).toMatch(/pc_refresh=;/);
+    expect(cleared).toMatch(/pc_csrf=;/);
+    expect(auth.logout).not.toHaveBeenCalled();
+  });
+
+  test("revokes the Supabase session on logout without requiring the CSRF token", async () => {
+    const { app, auth } = buildApp();
+    await request(app)
+      .post("/api/auth/logout")
+      .set("Cookie", "pc_access=access-token; pc_refresh=refresh-token")
+      .expect(204);
+    expect(auth.logout).toHaveBeenCalledWith("access-token");
+  });
+
+  test("still logs out when Supabase cannot revoke the session", async () => {
+    const { app } = buildApp({
+      logout: vi.fn().mockRejectedValue(new AuthUnavailableError("down")),
+    });
+    const response = await request(app)
+      .post("/api/auth/logout")
+      .set("Cookie", "pc_access=access-token; pc_refresh=refresh-token; pc_csrf=csrf")
+      .expect(204);
+    expect(cookiesOf(response)).toMatch(/pc_refresh=;/);
+  });
+
+  test("uses the refresh token to revoke a session whose access cookie already expired", async () => {
+    const { app, auth } = buildApp();
+    await request(app).post("/api/auth/logout").set("Cookie", "pc_refresh=refresh-token").expect(204);
+    expect(auth.refresh).toHaveBeenCalledWith("refresh-token");
+    expect(auth.logout).toHaveBeenCalledWith("new-access");
+  });
+
+  test("answers 503 and keeps the cookies when Supabase is unavailable", async () => {
+    const { app } = buildApp({
+      getUser: vi.fn().mockRejectedValue(new AuthUnavailableError("timeout")),
+    });
+    const response = await request(app)
+      .get("/api/auth/me")
+      .set("Cookie", "pc_access=access-token; pc_refresh=refresh-token")
+      .expect(503);
+    expect(response.body.code).toBe("auth_unavailable");
+    expect(cookiesOf(response)).not.toContain("pc_access=");
+  });
+
+  test("keeps the administrator connected through a short Supabase outage", async () => {
+    const getUser = vi
+      .fn()
+      .mockResolvedValueOnce({ id: adminId, email: "admin@example.com" })
+      .mockRejectedValue(new AuthUnavailableError("timeout"));
+    const { app } = buildApp({ getUser, session: { freshMs: 0 } });
+    await request(app).get("/api/auth/me").set("Cookie", "pc_access=access-token").expect(200);
+    await request(app).get("/api/auth/me").set("Cookie", "pc_access=access-token").expect(200);
+    expect(getUser).toHaveBeenCalledTimes(2);
+  });
+
+  test("reuses a recent validation instead of calling Supabase on every request", async () => {
+    const getUser = vi.fn().mockResolvedValue({ id: adminId, email: "admin@example.com" });
+    const { app } = buildApp({ getUser });
+    for (let index = 0; index < 3; index += 1) {
+      await request(app).get("/api/auth/me").set("Cookie", "pc_access=access-token").expect(200);
+    }
+    expect(getUser).toHaveBeenCalledTimes(1);
+  });
+
+  test("rejects an expired JWT locally without calling Supabase", async () => {
+    const getUser = vi.fn().mockResolvedValue({ id: adminId, email: "admin@example.com" });
+    const { app } = buildApp({ getUser });
+    const expired = jwt({ sub: adminId, exp: Math.floor(Date.now() / 1000) - 60 });
+    const response = await request(app)
+      .get("/api/auth/me")
+      .set("Cookie", `pc_access=${expired}`)
+      .expect(401);
+    expect(response.body.code).toBe("session_expired");
+    expect(getUser).not.toHaveBeenCalled();
+  });
+
+  test("renews without CSRF, keeps the current CSRF token and slides the session window", async () => {
+    const { app } = buildApp();
+    const csrf = "abcdefghijklmnopqrstuvwxyz012345";
+    const response = await request(app)
+      .post("/api/auth/refresh")
+      .set("Cookie", `pc_refresh=refresh-token; pc_csrf=${csrf}`)
+      .expect(200);
+    const cookies = cookiesOf(response);
+    expect(cookies).toContain(`pc_csrf=${csrf}`);
+    expect(cookies).toMatch(/pc_refresh=new-refresh;[^\n]*Max-Age=2592000/);
+    // O token do Supabase vale um ano, mas o cookie de acesso dura no máximo 12 horas.
+    expect(cookies).toMatch(/pc_access=new-access;[^\n]*Max-Age=43200/);
+  });
+
+  test("renews only once when several tabs refresh with the same token", async () => {
+    let resolveRefresh!: (value: typeof session) => void;
+    const refresh = vi.fn(
+      () => new Promise<typeof session>((resolve) => {
+        resolveRefresh = resolve;
+      }),
+    );
+    const { app } = buildApp({ refresh });
+    const first = request(app).post("/api/auth/refresh").set("Cookie", "pc_refresh=refresh-token");
+    const second = request(app).post("/api/auth/refresh").set("Cookie", "pc_refresh=refresh-token");
+    const settled = Promise.all([first.then((r) => r), second.then((r) => r)]);
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalled());
+    resolveRefresh({ ...session, accessToken: "new-access", refreshToken: "new-refresh" });
+    const responses = await settled;
+    expect(responses.map((item) => item.status)).toEqual([200, 200]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  test("ends the session when Supabase rejects the refresh token", async () => {
+    const { app } = buildApp({
+      refresh: vi.fn().mockRejectedValue(new AuthRejectedError("Invalid Refresh Token", 400)),
+    });
+    const response = await request(app)
+      .post("/api/auth/refresh")
+      .set("Cookie", "pc_refresh=refresh-token")
+      .expect(401);
+    expect(response.body.code).toBe("session_expired");
+    expect(cookiesOf(response)).toMatch(/pc_refresh=;/);
+  });
+
+  test("keeps cookies when the refresh fails only because Supabase is down", async () => {
+    const { app } = buildApp({
+      refresh: vi.fn().mockRejectedValue(new AuthUnavailableError("down")),
+    });
+    const response = await request(app)
+      .post("/api/auth/refresh")
+      .set("Cookie", "pc_refresh=refresh-token")
+      .expect(503);
+    expect(cookiesOf(response)).not.toContain("pc_refresh=");
+  });
+
+  test("returns a machine-readable code when the CSRF token is missing", async () => {
+    const { app } = buildApp();
+    const response = await request(app)
+      .post("/api/rules")
+      .set("Cookie", "pc_access=access-token")
+      .send(baseRule)
+      .expect(403);
+    expect(response.body.code).toBe("csrf_invalid");
+  });
+
+  test("blocks login and state changes coming from another site", async () => {
+    const { app } = buildApp();
+    await request(app)
+      .post("/api/auth/login")
+      .set("Origin", "https://evil.example")
+      .send({ email: "admin@example.com", password: "very-secret" })
+      .expect(403);
+    await request(app)
+      .post("/api/rules")
+      .set("Origin", "https://evil.example")
+      .set("Cookie", "pc_access=access-token; pc_csrf=csrf-token")
+      .set("x-csrf-token", "csrf-token")
+      .send(baseRule)
+      .expect(403);
+    await request(app)
+      .post("/api/auth/login")
+      .set("Host", "dns.filipeivopereira.com")
+      .set("Origin", "https://dns.filipeivopereira.com")
+      .send({ email: "admin@example.com", password: "very-secret" })
+      .expect(200);
+  });
+
+  test("answers a change quickly even when NextDNS is slow to apply it", async () => {
+    const { app } = buildApp({
+      reconcile: vi.fn(() => new Promise(() => undefined)),
+      reconcileBudgetMs: 50,
+    });
+    const startedAt = Date.now();
+    await request(app)
+      .post("/api/rules")
+      .set("Cookie", "pc_access=access-token; pc_csrf=csrf-token")
+      .set("x-csrf-token", "csrf-token")
+      .send(baseRule)
+      .expect(201);
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
   });
 });

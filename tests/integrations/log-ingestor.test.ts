@@ -237,4 +237,54 @@ describe("NextDnsLogIngestor", () => {
     expect((await sync.get()).state).toBe("healthy");
     expect(getServiceDomains).toHaveBeenCalledTimes(1);
   });
+
+  test("writes the stream checkpoint in batches instead of once per DNS query", async () => {
+    const state = {
+      lastEventId: "stream-1" as string | null,
+      lastEventAt: null as Date | null,
+      lastSuccessAt: null,
+      state: "healthy" as const,
+      lastError: null,
+      degradedSince: null,
+      updatedAt: new Date(),
+    };
+    const markHealthy = vi.fn(async (input: { lastEventId: string | null; lastEventAt: Date | null }) => {
+      state.lastEventId = input.lastEventId;
+      state.lastEventAt = input.lastEventAt;
+    });
+    const sync = {
+      get: vi.fn(async () => state),
+      markHealthy,
+      markDegraded: vi.fn(async () => undefined),
+    } as unknown as SyncRepository;
+    const source: NextDnsLogSource = {
+      async getLogsPage() {
+        return { events: [], nextCursor: null, streamId: null };
+      },
+      async *streamLogs() {
+        for (let index = 0; index < 500; index += 1) {
+          yield {
+            timestamp: new Date(Date.UTC(2026, 7, 24, 13, 0, index % 60)).toISOString(),
+            domain: `site-${index}.example`,
+            status: "default" as const,
+            streamId: `event-${index}`,
+          };
+        }
+      },
+    };
+    const ingestor = new NextDnsLogIngestor({
+      source,
+      ruleRepository: { list: vi.fn(async () => []) } as unknown as RuleRepository,
+      usageRepository: {} as UsageRepository,
+      syncRepository: sync,
+      getServiceDomains: async () => new Map(),
+      timezone: "America/Sao_Paulo",
+    });
+
+    await ingestor.consumeStreamOnce(new AbortController().signal);
+
+    expect(markHealthy.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(state.lastEventId).toBe("event-499");
+  });
 });
+

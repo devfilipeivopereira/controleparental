@@ -45,6 +45,10 @@ interface NextDnsClientOptions {
   profileId: string;
   baseUrl?: string;
   retryDelayMs?: number;
+  /** Sem nenhum byte do stream por esse tempo, a conexão é reaberta silenciosamente. */
+  streamIdleTimeoutMs?: number;
+  /** Prazo para o stream responder com os cabeçalhos. */
+  streamConnectTimeoutMs?: number;
 }
 
 interface ApiError {
@@ -71,10 +75,15 @@ export class NextDnsApiError extends Error {
 export class NextDnsClient {
   private readonly baseUrl: string;
   private readonly retryDelayMs: number;
+  private readonly streamIdleTimeoutMs: number;
+  private readonly streamConnectTimeoutMs: number;
 
   constructor(private readonly options: NextDnsClientOptions) {
     this.baseUrl = (options.baseUrl ?? "https://api.nextdns.io").replace(/\/$/, "");
     this.retryDelayMs = options.retryDelayMs ?? 250;
+    // Abaixo dos 300 s de bodyTimeout do fetch do Node, que encerraria o stream com erro.
+    this.streamIdleTimeoutMs = options.streamIdleTimeoutMs ?? 4 * 60_000;
+    this.streamConnectTimeoutMs = options.streamConnectTimeoutMs ?? 30_000;
   }
 
   async getProfile(): Promise<Record<string, unknown>> {
@@ -199,47 +208,93 @@ export class NextDnsClient {
     };
   }
 
+  /**
+   * Lê o stream SSE de logs. Termina normalmente quando o NextDNS fecha a conexão, quando o
+   * sinal é abortado ou quando nada chega por `streamIdleTimeoutMs` (conexão "zumbi" após
+   * queda de rede ou NAT). O chamador então refaz o backfill e abre um novo stream.
+   */
   async *streamLogs(streamId: string | null, signal: AbortSignal): AsyncIterable<NextDnsLogEvent> {
+    if (signal.aborted) return;
     const profile = encodeURIComponent(this.options.profileId);
     const query = streamId ? `?id=${encodeURIComponent(streamId)}` : "";
-    const response = await fetch(`${this.baseUrl}/profiles/${profile}/logs/stream${query}`, {
-      headers: {
-        Accept: "text/event-stream",
-        "Cache-Control": "no-cache",
-        "X-Api-Key": this.options.apiKey,
-      },
-      signal,
-    });
-    if (!response.ok || !response.body) {
-      throw new NextDnsApiError(`Falha no stream de logs: HTTP ${response.status}`, response.status);
-    }
+    const controller = new AbortController();
+    const forwardAbort = () => controller.abort();
+    signal.addEventListener("abort", forwardAbort, { once: true });
+    let idle = false;
+    let connectTimedOut = false;
+    let timer = setTimeout(() => {
+      connectTimedOut = true;
+      controller.abort();
+    }, this.streamConnectTimeoutMs);
+    const armIdleTimer = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        idle = true;
+        controller.abort();
+      }, this.streamIdleTimeoutMs);
+    };
 
-    const queue: NextDnsLogEvent[] = [];
-    const parser = createParser({
-      maxBufferSize: 1_000_000,
-      onEvent: (message) => {
-        try {
-          const event = JSON.parse(message.data) as NextDnsLogEvent;
-          queue.push({ ...event, ...(message.id ? { streamId: message.id } : {}) });
-        } catch {
-          // A reconexão/backfill recupera qualquer evento inválido ou parcial.
+    try {
+      let response: Response;
+      try {
+        response = await fetch(`${this.baseUrl}/profiles/${profile}/logs/stream${query}`, {
+          headers: {
+            Accept: "text/event-stream",
+            "Cache-Control": "no-cache",
+            "X-Api-Key": this.options.apiKey,
+          },
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if (signal.aborted) return;
+        if (connectTimedOut) {
+          throw new NextDnsApiError("Stream de logs não respondeu a tempo", 504);
         }
-      },
-    });
-    const decoder = new TextDecoder();
-    const reader = response.body.getReader();
-    while (!signal.aborted) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      parser.feed(decoder.decode(chunk.value, { stream: true }));
+        throw error;
+      }
+      if (!response.ok || !response.body) {
+        throw new NextDnsApiError(`Falha no stream de logs: HTTP ${response.status}`, response.status);
+      }
+      armIdleTimer();
+
+      const queue: NextDnsLogEvent[] = [];
+      const parser = createParser({
+        maxBufferSize: 1_000_000,
+        onEvent: (message) => {
+          try {
+            const event = JSON.parse(message.data) as NextDnsLogEvent;
+            queue.push({ ...event, ...(message.id ? { streamId: message.id } : {}) });
+          } catch {
+            // A reconexão/backfill recupera qualquer evento inválido ou parcial.
+          }
+        },
+      });
+      const decoder = new TextDecoder();
+      const reader = response.body.getReader();
+      while (!signal.aborted) {
+        let chunk: ReadableStreamReadResult<Uint8Array>;
+        try {
+          chunk = await reader.read();
+        } catch (error) {
+          if (idle || signal.aborted) break;
+          throw error;
+        }
+        if (chunk.done) break;
+        armIdleTimer();
+        parser.feed(decoder.decode(chunk.value, { stream: true }));
+        while (queue.length) {
+          yield queue.shift()!;
+        }
+      }
+      parser.feed(decoder.decode());
+      parser.reset({ consume: true });
       while (queue.length) {
         yield queue.shift()!;
       }
-    }
-    parser.feed(decoder.decode());
-    parser.reset({ consume: true });
-    while (queue.length) {
-      yield queue.shift()!;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", forwardAbort);
+      controller.abort();
     }
   }
 
@@ -267,22 +322,45 @@ export class NextDnsClient {
     init: RequestInit = {},
   ): Promise<{ data: T; meta?: Record<string, unknown> }> {
     for (let attempt = 1; attempt <= 3; attempt += 1) {
-      const response = await fetch(`${this.baseUrl}${path}`, {
-        ...init,
-        headers: {
-          Accept: "application/json",
-          "Content-Type": "application/json",
-          "X-Api-Key": this.options.apiKey,
-          ...init.headers,
-        },
-        signal: init.signal ?? AbortSignal.timeout(15_000),
-      });
-      const text = await response.text();
+      let response: Response;
+      let text: string;
+      try {
+        response = await fetch(`${this.baseUrl}${path}`, {
+          ...init,
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "X-Api-Key": this.options.apiKey,
+            ...init.headers,
+          },
+          signal: init.signal ?? AbortSignal.timeout(15_000),
+        });
+        text = await response.text();
+      } catch (error) {
+        // Falha de rede ou tempo esgotado: tenta de novo, depois reporta de forma legível.
+        if (init.signal?.aborted) throw error;
+        if (attempt < 3) {
+          await this.delay(attempt);
+          continue;
+        }
+        throw new NextDnsApiError(
+          `NextDNS inacessível: ${error instanceof Error ? error.message : "falha de rede"}`,
+          503,
+        );
+      }
       if ((response.status === 429 || response.status >= 500) && attempt < 3) {
         await this.delay(attempt);
         continue;
       }
-      const envelope = text ? (JSON.parse(text) as ApiEnvelope<T>) : {};
+      let envelope: ApiEnvelope<T>;
+      try {
+        envelope = text ? (JSON.parse(text) as ApiEnvelope<T>) : {};
+      } catch {
+        throw new NextDnsApiError(
+          `NextDNS respondeu HTTP ${response.status} em formato inesperado`,
+          response.status,
+        );
+      }
       if (!response.ok || envelope.errors?.length) {
         const detail = envelope.errors?.map((error) => error.detail ?? error.code).join("; ");
         throw new NextDnsApiError(

@@ -19,6 +19,15 @@ Painel privado para agenda exata e cota diária estimada por atividade DNS. A ap
 - Auditoria de login, regras, exceções e sincronizações manuais.
 - Coleta paginada e contínua dos logs NextDNS com checkpoint e deduplicação.
 - Interface mobile-first em português, validada em larguras de 320 e 375 pixels e protegida por um único administrador Supabase.
+- Sessão resiliente: renovação automática, botão **Sair** também no celular e em Ajustes, e tolerância a quedas curtas do Supabase Auth sem derrubar o acesso.
+
+## Novidades da 0.2.0
+
+- **Sair funciona sempre**: o logout não depende de token válido nem de CSRF, revoga só a sessão do aparelho e volta ao login mesmo offline; o botão aparece no cabeçalho do celular e em Ajustes.
+- **Sem quedas de sessão por instabilidade**: falhas de rede ou do Supabase Auth retornam 503 e mantêm os cookies; sessões já validadas seguem por até 15 minutos; o acesso dura no máximo 12 horas e é renovado sozinho, com CSRF preservado.
+- **Menos travamentos**: alterações respondem em até ~8 s e a aplicação no NextDNS continua em segundo plano; reconciliações nunca rodam em paralelo; a listagem de regras faz 5 consultas fixas em vez de várias por regra; o catálogo não bloqueia requisições nem insiste no GitHub quando o limite é atingido.
+- **Processo estável no Swarm**: healthcheck leve com `wget`, limite de 1 CPU, reconexão ao banco na partida, pool PostgreSQL que não derruba o processo, keep-alive compatível com o Traefik, stream de logs que se recupera sozinho e checkpoint gravado a cada 15 s em vez de a cada evento.
+- **Logs estruturados** em JSON para diagnóstico com `docker service logs`.
 
 ## Documentação
 
@@ -97,7 +106,7 @@ O procedimento completo e os critérios de validação estão em [docs/DEPLOYMEN
 5. Exporte `ADMIN_USER_ID`, `NEXTDNS_PROFILE_ID` e `APP_IMAGE`; construa a imagem e implante:
 
    ```sh
-   docker build -t nextdns-parental-control:0.1.11 .
+   docker build -t nextdns-parental-control:0.2.0 .
    docker stack deploy -c deploy/stack.yml nextdns-parental
    ```
 

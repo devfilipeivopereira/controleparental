@@ -112,7 +112,9 @@ describe("CatalogService", () => {
       async () =>
         new Response(JSON.stringify({ sha: "same-sha", tree: [] }), { status: 200 }),
     );
-    const catalog = await new CatalogService({ pool, fetcher, refreshHours: 0 }).getCatalog();
+    const service = new CatalogService({ pool, fetcher, refreshHours: 0 });
+    const catalog = await service.getCatalog();
+    await service.settled();
 
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(catalog.services[0]).toEqual(
@@ -122,6 +124,45 @@ describe("CatalogService", () => {
         protectionMode: "broad",
       }),
     );
+  });
+
+  test("serves a stale catalog from memory and backs off after a rate-limited refresh", async () => {
+    const database = newDb();
+    const adapter = database.adapters.createPg();
+    const pool = new adapter.Pool() as Pool;
+    await runMigrations(pool);
+    await pool.query(
+      `INSERT INTO parental_control.catalog_snapshot
+        (singleton, source_commit, payload, refreshed_at)
+       VALUES (TRUE, $1, $2::jsonb, $3)`,
+      [
+        "old-sha",
+        JSON.stringify({
+          services: [{ id: "youtube", domains: ["youtube.com"] }],
+          categories: [],
+        }),
+        new Date("2026-11-04T14:40:43Z"),
+      ],
+    );
+    const fetcher = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ message: "API rate limit exceeded" }), {
+          status: 403,
+          headers: { "x-ratelimit-remaining": "0" },
+        }),
+    );
+    const querySpy = vi.spyOn(pool, "query");
+    const service = new CatalogService({ pool, fetcher, refreshHours: 168 });
+
+    for (let call = 0; call < 25; call += 1) {
+      const catalog = await service.getCatalog();
+      expect(catalog.services.map((item) => item.id)).toEqual(["youtube"]);
+      await service.settled();
+    }
+
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    // Só a primeira leitura vai ao banco; as demais saem da memória.
+    expect(querySpy).toHaveBeenCalledTimes(1);
   });
 
   test("sanitizes official inline comments before storing a refreshed catalog", async () => {
