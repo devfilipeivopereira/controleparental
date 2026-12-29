@@ -4,6 +4,9 @@ import { describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../../src/db/migrations.js";
 import { CatalogService } from "../../src/integrations/catalog-service.js";
 
+const official = <T extends { origin: string }>(services: T[]): T[] =>
+  services.filter((service) => service.origin === "nextdns");
+
 describe("CatalogService", () => {
   test("refreshes the official service tree and reuses the database snapshot", async () => {
     const database = newDb();
@@ -25,7 +28,7 @@ describe("CatalogService", () => {
     const first = await service.getCatalog(true);
     const second = await service.getCatalog(false);
 
-    expect(first.services).toEqual([
+    expect(official(first.services)).toEqual([
       expect.objectContaining({
         id: "youtube",
         name: "YouTube",
@@ -74,7 +77,11 @@ describe("CatalogService", () => {
     });
 
     const catalog = await service.getCatalog(true);
-    expect(catalog.services).toHaveLength(43);
+    expect(official(catalog.services)).toHaveLength(43);
+    expect(catalog.services.length).toBeGreaterThan(43);
+    expect(catalog.services).toContainEqual(
+      expect.objectContaining({ id: "kwai", name: "Kwai", group: "social", origin: "panel" }),
+    );
     expect(catalog.services.map((item) => item.id)).toContain("youtube");
     expect(catalog.categories.map((item) => item.id)).toContain("gaming");
     expect(catalog.services).toEqual(
@@ -156,7 +163,7 @@ describe("CatalogService", () => {
 
     for (let call = 0; call < 25; call += 1) {
       const catalog = await service.getCatalog();
-      expect(catalog.services.map((item) => item.id)).toEqual(["youtube"]);
+      expect(official(catalog.services).map((item) => item.id)).toEqual(["youtube"]);
       await service.settled();
     }
 

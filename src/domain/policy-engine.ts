@@ -1,3 +1,4 @@
+import { resolveActiveOverride, type OverrideStack } from "./override-stack.js";
 import { isWithinSchedule, type WeeklyWindow } from "./schedule.js";
 import { getLocalTimeParts } from "./time.js";
 
@@ -19,10 +20,7 @@ export interface PolicyRule {
   quotaByWeekday: Record<number, number>;
 }
 
-export interface PolicyOverride {
-  mode: "allow" | "block";
-  expiresAt: Date;
-}
+export type PolicyOverride = OverrideStack;
 
 export interface PolicyEvaluationInput {
   rule: PolicyRule;
@@ -44,10 +42,7 @@ export function evaluatePolicy(input: PolicyEvaluationInput): PolicyDecision {
     return { blocked: false, reason: "disabled" };
   }
 
-  const activeOverride =
-    input.override && input.override.expiresAt.getTime() > input.now.getTime()
-      ? input.override
-      : null;
+  const activeOverride = resolveActiveOverride(input.override, input.now);
   if (activeOverride?.mode === "block") {
     return { blocked: true, reason: "override_block" };
   }

@@ -11,6 +11,7 @@ import {
   type ServiceGroup,
 } from "./service-metadata.js";
 import { logger } from "../logger.js";
+import { isPanelService, PANEL_SERVICES } from "./panel-services.js";
 
 export interface CatalogServiceItem {
   id: string;
@@ -20,6 +21,8 @@ export interface CatalogServiceItem {
   blockingEntries: ServiceBlockingDomain[];
   blockingDomainCount: number;
   protectionMode: "broad";
+  /** `nextdns`: tem controle nativo; `panel`: aplicado somente pela Denylist. */
+  origin: "nextdns" | "panel";
   group: ServiceGroup;
   iconKey: string;
   aliases?: string[];
@@ -81,10 +84,23 @@ function decorateService(service: {
     blockingEntries: policy.blockingEntries,
     blockingDomainCount: policy.blockingDomains.length,
     protectionMode: "broad",
+    origin: isPanelService(service.id) ? "panel" : "nextdns",
     group: presentation.group,
     iconKey: presentation.iconKey,
     ...(presentation.aliases ? { aliases: presentation.aliases } : {}),
   };
+}
+
+/** Junta aos serviços oficiais os que o painel mantém por conta própria. */
+function decorateServices(official: Array<{ id: string; domains: string[] }>): CatalogServiceItem[] {
+  const officialIds = new Set(official.map((service) => service.id));
+  return [
+    ...official,
+    ...PANEL_SERVICES.filter((service) => !officialIds.has(service.id)).map((service) => ({
+      id: service.id,
+      domains: [...service.domains],
+    })),
+  ].map(decorateService);
 }
 
 function parseDomains(contents: string): string[] {
@@ -94,7 +110,7 @@ function parseDomains(contents: string): string[] {
 function bundledCatalog(): Catalog {
   const snapshot = bundledSnapshot as BundledSnapshot;
   return {
-    services: snapshot.services.map(decorateService),
+    services: decorateServices(snapshot.services),
     categories: CATEGORIES,
     sourceCommit: snapshot.sourceCommit,
     refreshedAt: new Date(0),
@@ -274,7 +290,7 @@ export class CatalogService {
       (service): service is { id: string; domains: string[] } => service !== null,
     );
     const catalog: Catalog = {
-      services: rawServices.map(decorateService),
+      services: decorateServices(rawServices),
       categories: CATEGORIES,
       sourceCommit: tree.sha ?? null,
       refreshedAt,
@@ -329,7 +345,7 @@ export class CatalogService {
           Array.isArray(service.domains) &&
           service.domains.every((domain: unknown) => typeof domain === "string"),
       )
-      .map((service) => decorateService({ id: service.id, domains: service.domains }));
+      .map((service) => ({ id: service.id, domains: service.domains }));
     if (services.length === 0) return null;
     const categories = payload.categories.filter(
       (category: unknown): category is CatalogCategory =>
@@ -342,7 +358,7 @@ export class CatalogService {
     );
 
     return {
-      services,
+      services: decorateServices(services),
       categories: categories.length > 0 ? categories : CATEGORIES,
       sourceCommit: row.source_commit,
       refreshedAt: new Date(row.refreshed_at),

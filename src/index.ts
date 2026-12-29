@@ -3,6 +3,8 @@ import path from "node:path";
 
 import type pg from "pg";
 
+import { ControlService } from "./control/control-service.js";
+import { AllowDomainRepository } from "./db/allow-domain-repository.js";
 import { AuditRepository } from "./db/audit-repository.js";
 import { runMigrations } from "./db/migrations.js";
 import { createPool } from "./db/pool.js";
@@ -14,8 +16,10 @@ import { loadConfig } from "./config/config.js";
 import { createApp } from "./http/app.js";
 import { CatalogService } from "./integrations/catalog-service.js";
 import { NextDnsClient } from "./integrations/nextdns-client.js";
+import { RemoteStateCache } from "./integrations/remote-state.js";
 import { SupabaseAuthClient } from "./integrations/supabase-auth.js";
 import { errorMessage, logger, sleep } from "./logger.js";
+import { AllowExceptions } from "./worker/allow-exceptions.js";
 import { NextDnsLogIngestor } from "./worker/log-ingestor.js";
 import { PolicyReconciler } from "./worker/policy-reconciler.js";
 
@@ -106,6 +110,12 @@ async function main(): Promise<void> {
     pool,
     refreshHours: config.catalogRefreshHours,
   });
+  const allowDomains = new AllowDomainRepository(pool);
+  const remote = new RemoteStateCache(nextDns, 60_000, (error) => {
+    logger.throttled("remote-state", 60_000, "warn", "Não foi possível ler o perfil NextDNS", {
+      error,
+    });
+  });
   const reconciler = new PolicyReconciler({
     ruleRepository: rules,
     usageRepository: usage,
@@ -118,8 +128,20 @@ async function main(): Promise<void> {
         current.services.map((service) => [service.id, service.blockingEntries]),
       );
     },
+    allowExceptions: new AllowExceptions(allowDomains, nextDns),
+    getRemoteCategories: async () => (await remote.get(5 * 60_000))?.categories ?? null,
     timezone: config.timezone,
     logFailureGraceMinutes: config.logFailureGraceMinutes,
+  });
+  const controls = new ControlService({
+    rules,
+    sync,
+    serviceDomains,
+    allowDomains,
+    catalog,
+    reconciler,
+    remote,
+    nextDns,
   });
   const ingestor = new NextDnsLogIngestor({
     source: nextDns,
@@ -139,6 +161,7 @@ async function main(): Promise<void> {
       manualSync = (async () => {
         await ingestor.backfill();
         await reconciler.reconcile(new Date(), { forceDrift: true });
+        remote.invalidate();
       })().finally(() => {
         manualSync = null;
       });
@@ -158,6 +181,8 @@ async function main(): Promise<void> {
     reconciler,
     nextDns,
     syncNow,
+    controls,
+    version: VERSION,
     staticDirectory: path.join(process.cwd(), "dist", "web"),
   });
   const server = app.listen(config.port, "0.0.0.0", () => {

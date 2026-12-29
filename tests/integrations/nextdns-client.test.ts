@@ -59,6 +59,54 @@ describe("NextDnsClient", () => {
     );
   });
 
+  test("writes at most four domains at a time and announces every write", async () => {
+    let open = 0;
+    let peak = 0;
+    const baseUrl = await fakeApi((request, response) => {
+      response.setHeader("content-type", "application/json");
+      if (request.method === "GET") return void response.end(JSON.stringify({ data: [] }));
+      open += 1;
+      peak = Math.max(peak, open);
+      setTimeout(() => {
+        open -= 1;
+        response.statusCode = 204;
+        response.end();
+      }, 20);
+    });
+    const client = new NextDnsClient({ apiKey: "secret", profileId: "abc123", baseUrl });
+    let writes = 0;
+    client.onWrite = () => (writes += 1);
+
+    const requests = Array.from({ length: 12 }, (_, index) => ({
+      kind: "domain" as const,
+      id: `site${index}.example`,
+      active: true,
+    }));
+    const results = await client.syncTargetStates(requests);
+
+    expect(results.size).toBe(12);
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(writes).toBe(12);
+  });
+
+  test("never asks NextDNS for a service that only the panel knows", async () => {
+    let calls = 0;
+    const baseUrl = await fakeApi((_request, response) => {
+      calls += 1;
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ data: [] }));
+    });
+    const client = new NextDnsClient({ apiKey: "secret", profileId: "abc123", baseUrl });
+
+    const results = await client.syncTargetStates([
+      { kind: "service", id: "youtube-kids", active: true },
+    ]);
+
+    expect(calls).toBe(0);
+    expect(results.get("service:youtube-kids")).toMatchObject({ changed: false });
+  });
+
   test("isolates item errors and continues the remaining batch", async () => {
     const written: string[] = [];
     const baseUrl = await fakeApi((request, response, body) => {

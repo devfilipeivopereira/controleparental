@@ -3,13 +3,20 @@ import path from "node:path";
 import { newDb } from "pg-mem";
 import type { Pool } from "pg";
 
+import { ControlService } from "../src/control/control-service.js";
+import { AllowDomainRepository } from "../src/db/allow-domain-repository.js";
 import { AuditRepository } from "../src/db/audit-repository.js";
 import { runMigrations } from "../src/db/migrations.js";
 import { RuleRepository } from "../src/db/rule-repository.js";
+import { ServiceDomainRepository } from "../src/db/service-domain-repository.js";
 import { SyncRepository } from "../src/db/sync-repository.js";
 import { UsageRepository } from "../src/db/usage-repository.js";
 import { createApp } from "../src/http/app.js";
 import { CatalogService } from "../src/integrations/catalog-service.js";
+import { RemoteStateCache } from "../src/integrations/remote-state.js";
+import { AllowExceptions } from "../src/worker/allow-exceptions.js";
+import { PolicyReconciler } from "../src/worker/policy-reconciler.js";
+import { FakeNextDns } from "./fake-nextdns.js";
 
 const database = newDb();
 const adapter = database.adapters.createPg();
@@ -32,29 +39,36 @@ const catalog = new CatalogService({
   refreshHours: Number.POSITIVE_INFINITY,
   fetcher: async () => new Response("offline", { status: 503 }),
 });
-const readStatuses = async () =>
-  (await rules.list()).map((rule) => {
-    const override = rule.override && rule.override.expiresAt > new Date() ? rule.override : null;
-    const continuousBlock = !rule.scheduleEnabled && !rule.quotaEnabled;
-    const blocked = override ? override.mode === "block" : continuousBlock;
-    return {
-      ruleId: rule.id,
-      name: rule.name,
-      decision: blocked ? ("blocked" as const) : ("allowed" as const),
-      reason: override
-        ? blocked
-          ? ("override_block" as const)
-          : ("override_allow" as const)
-        : continuousBlock
-          ? ("always_blocked" as const)
-        : ("allowed" as const),
-      usedMinutes: 0,
-      limitMinutes: rule.quotaEnabled ? (rule.days[0]?.quotaMinutes ?? null) : null,
-      nextTransitionAt: null,
-      appliedState: blocked ? ("blocked" as const) : ("allowed" as const),
-      syncHealth: "initializing" as const,
-    };
-  });
+
+const nextDns = new FakeNextDns();
+const serviceDomains = new ServiceDomainRepository(pool);
+const allowDomains = new AllowDomainRepository(pool);
+const remote = new RemoteStateCache(nextDns);
+const reconciler = new PolicyReconciler({
+  ruleRepository: rules,
+  usageRepository: usage,
+  syncRepository: sync,
+  nextDns,
+  serviceDomains,
+  getServiceDomains: async () =>
+    new Map(
+      (await catalog.getCatalog()).services.map((service) => [service.id, service.blockingEntries]),
+    ),
+  allowExceptions: new AllowExceptions(allowDomains, nextDns),
+  getRemoteCategories: async () => (await remote.get())?.categories ?? null,
+  timezone: "America/Sao_Paulo",
+  logFailureGraceMinutes: 30,
+});
+const controls = new ControlService({
+  rules,
+  sync,
+  serviceDomains,
+  allowDomains,
+  catalog,
+  reconciler,
+  remote,
+  nextDns,
+});
 const app = createApp({
   production: false,
   publicBaseUrl: "http://127.0.0.1:3100",
@@ -69,12 +83,10 @@ const app = createApp({
   sync,
   audit: new AuditRepository(pool),
   catalog,
-  reconciler: {
-    getStatuses: readStatuses,
-    reconcile: readStatuses,
-    releaseTargets: async () => undefined,
-  },
-  nextDns: { getProfile: async () => ({ id: "preview" }) },
+  reconciler,
+  nextDns,
+  controls,
+  version: "preview",
   syncNow: async () => undefined,
   staticDirectory: path.join(process.cwd(), "dist", "web"),
 });

@@ -1,5 +1,7 @@
 import { createParser } from "eventsource-parser";
 
+import { isPanelService } from "./panel-services.js";
+
 export type ManagedTargetKind = "service" | "category" | "domain";
 
 export interface ManagedTarget {
@@ -33,6 +35,24 @@ export interface NextDnsLogEvent {
   device?: { id?: string; name?: string };
   streamId?: string;
 }
+
+export interface ProtectionSettings {
+  safeSearch: boolean;
+  youtubeRestrictedMode: boolean;
+  blockBypass: boolean;
+}
+
+/** O que está realmente configurado no perfil NextDNS, dentro ou fora do painel. */
+export interface RemoteState {
+  services: Map<string, boolean>;
+  categories: Map<string, boolean>;
+  denylist: Map<string, boolean>;
+  allowlist: Map<string, boolean>;
+  protections: ProtectionSettings;
+  fetchedAt: Date;
+}
+
+type RemoteListItem = { id: string; active?: boolean };
 
 export interface LogsPage {
   events: NextDnsLogEvent[];
@@ -73,10 +93,14 @@ export class NextDnsApiError extends Error {
 }
 
 export class NextDnsClient {
+  /** Um serviço pode ter dezenas de domínios; em série, desbloquear levava vários segundos. */
+  private static readonly WRITE_CONCURRENCY = 4;
   private readonly baseUrl: string;
   private readonly retryDelayMs: number;
   private readonly streamIdleTimeoutMs: number;
   private readonly streamConnectTimeoutMs: number;
+  /** Chamado após cada tentativa de escrita, para que nenhuma leitura guardada fique velha. */
+  onWrite?: () => void;
 
   constructor(private readonly options: NextDnsClientOptions) {
     this.baseUrl = (options.baseUrl ?? "https://api.nextdns.io").replace(/\/$/, "");
@@ -91,6 +115,83 @@ export class NextDnsClient {
       `/profiles/${encodeURIComponent(this.options.profileId)}`,
     );
     return response.data;
+  }
+
+  async getRemoteState(): Promise<RemoteState> {
+    const fetchedAt = new Date();
+    const profile = await this.getProfile();
+    const parental = (profile.parentalControl ?? {}) as {
+      services?: RemoteListItem[];
+      categories?: RemoteListItem[];
+    } & Partial<ProtectionSettings>;
+    const toMap = (items: unknown): Map<string, boolean> =>
+      new Map(
+        (Array.isArray(items) ? (items as RemoteListItem[]) : []).map((item) => [
+          item.id,
+          item.active !== false,
+        ]),
+      );
+    return {
+      services: toMap(parental.services),
+      categories: toMap(parental.categories),
+      denylist: toMap(profile.denylist),
+      allowlist: toMap(profile.allowlist),
+      protections: {
+        safeSearch: parental.safeSearch === true,
+        youtubeRestrictedMode: parental.youtubeRestrictedMode === true,
+        blockBypass: parental.blockBypass === true,
+      },
+      fetchedAt,
+    };
+  }
+
+  async updateProtections(patch: Partial<ProtectionSettings>): Promise<void> {
+    await this.request(`${this.profilePath()}/parentalControl`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+  }
+
+  async listAllowlist(): Promise<Map<string, boolean>> {
+    const response = await this.request<RemoteListItem[]>(`${this.profilePath()}/allowlist`);
+    return new Map(response.data.map((item) => [item.id, item.active !== false]));
+  }
+
+  async addAllowDomain(domain: string): Promise<void> {
+    await this.request(`${this.profilePath()}/allowlist`, {
+      method: "POST",
+      body: JSON.stringify({ id: domain, active: true }),
+    });
+  }
+
+  async setAllowDomainActive(domain: string, active: boolean): Promise<void> {
+    await this.request(`${this.profilePath()}/allowlist/${encodeURIComponent(domain)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ active }),
+    });
+  }
+
+  async removeAllowDomain(domain: string): Promise<void> {
+    try {
+      await this.request(`${this.profilePath()}/allowlist/${encodeURIComponent(domain)}`, {
+        method: "DELETE",
+      });
+    } catch (error) {
+      if (error instanceof NextDnsApiError && error.status === 404) return;
+      throw error;
+    }
+  }
+
+  /** Consultas recentes, da mais nova para a mais antiga. */
+  async searchLogs(input: {
+    search?: string;
+    status?: "blocked";
+    limit?: number;
+  }): Promise<NextDnsLogEvent[]> {
+    const query = new URLSearchParams({ sort: "desc", limit: String(input.limit ?? 100) });
+    if (input.search) query.set("search", input.search);
+    if (input.status) query.set("status", input.status);
+    return (await this.request<NextDnsLogEvent[]>(`${this.profilePath()}/logs?${query}`)).data ?? [];
   }
 
   async setTargetState(target: ManagedTarget, active: boolean): Promise<boolean> {
@@ -117,7 +218,13 @@ export class NextDnsClient {
     const results = new Map<string, ManagedTargetStateResult>();
 
     for (const kind of ["service", "category", "domain"] as const) {
-      const grouped = [...deduplicated.values()].filter((request) => request.kind === kind);
+      const grouped = [...deduplicated.values()].filter((request) => {
+        if (request.kind !== kind) return false;
+        if (kind !== "service" || !isPanelService(request.id)) return true;
+        // Sem controle nativo no NextDNS: o bloqueio acontece só pelos domínios na Denylist.
+        results.set(managedTargetKey(request), { changed: false, created: false, removed: false });
+        return false;
+      });
       if (grouped.length === 0) continue;
       const endpoint = this.targetEndpoint(kind);
       let observed: Map<string, { id: string; active?: boolean }>;
@@ -137,29 +244,29 @@ export class NextDnsClient {
         continue;
       }
 
-      for (const target of grouped) {
+      const apply = async (target: ManagedTargetStateRequest): Promise<void> => {
         const key = managedTargetKey(target);
         const current = observed.get(target.id);
         try {
           if (target.remove) {
             if (!current) {
               results.set(key, { changed: false, created: false, removed: false });
-              continue;
+              return;
             }
             await this.request(`${endpoint}/${encodeURIComponent(target.id)}`, {
               method: "DELETE",
             });
             observed.delete(target.id);
             results.set(key, { changed: true, created: false, removed: true });
-            continue;
+            return;
           }
           if (!current && !target.active) {
             results.set(key, { changed: false, created: false, removed: false });
-            continue;
+            return;
           }
           if (current?.active === target.active) {
             results.set(key, { changed: false, created: false, removed: false });
-            continue;
+            return;
           }
           if (current) {
             await this.request(`${endpoint}/${encodeURIComponent(target.id)}`, {
@@ -184,7 +291,13 @@ export class NextDnsClient {
             error: error instanceof Error ? error : new Error(String(error)),
           });
         }
-      }
+      };
+      const pending = [...grouped];
+      await Promise.all(
+        Array.from({ length: Math.min(NextDnsClient.WRITE_CONCURRENCY, pending.length) }, async () => {
+          for (let next = pending.shift(); next; next = pending.shift()) await apply(next);
+        }),
+      );
     }
     return results;
   }
@@ -308,11 +421,13 @@ export class NextDnsClient {
     }
   }
 
+  private profilePath(): string {
+    return `/profiles/${encodeURIComponent(this.options.profileId)}`;
+  }
+
   private targetEndpoint(kind: ManagedTargetKind): string {
     const profile = encodeURIComponent(this.options.profileId);
-    if (kind === "domain") {
-      return `/profiles/${profile}/denylist`;
-    }
+    if (kind === "domain") return `/profiles/${profile}/denylist`;
     const child = kind === "service" ? "services" : "categories";
     return `/profiles/${profile}/parentalControl/${child}`;
   }
@@ -320,6 +435,19 @@ export class NextDnsClient {
   private async request<T = Record<string, never>>(
     path: string,
     init: RequestInit = {},
+  ): Promise<{ data: T; meta?: Record<string, unknown> }> {
+    if (!init.method) return this.send<T>(path, init);
+    try {
+      return await this.send<T>(path, init);
+    } finally {
+      // Mesmo com erro: um tempo esgotado pode ter sido aplicado do outro lado.
+      this.onWrite?.();
+    }
+  }
+
+  private async send<T>(
+    path: string,
+    init: RequestInit,
   ): Promise<{ data: T; meta?: Record<string, unknown> }> {
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       let response: Response;
@@ -349,7 +477,7 @@ export class NextDnsClient {
         );
       }
       if ((response.status === 429 || response.status >= 500) && attempt < 3) {
-        await this.delay(attempt);
+        await this.delay(attempt, Number(response.headers.get("retry-after")));
         continue;
       }
       let envelope: ApiEnvelope<T>;
@@ -377,8 +505,12 @@ export class NextDnsClient {
     throw new NextDnsApiError("NextDNS indisponível após novas tentativas", 503);
   }
 
-  private async delay(attempt: number): Promise<void> {
+  private async delay(attempt: number, retryAfterSeconds = 0): Promise<void> {
     if (this.retryDelayMs <= 0) return;
-    await new Promise((resolve) => setTimeout(resolve, this.retryDelayMs * 2 ** (attempt - 1)));
+    const backoffMs = this.retryDelayMs * 2 ** (attempt - 1);
+    const requestedMs = Number.isFinite(retryAfterSeconds) ? retryAfterSeconds * 1_000 : 0;
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(10_000, Math.max(backoffMs, requestedMs))),
+    );
   }
 }

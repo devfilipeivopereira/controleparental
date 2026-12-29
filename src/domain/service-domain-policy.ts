@@ -68,8 +68,39 @@ const SUPPLEMENTAL_DOMAINS: Readonly<Record<string, readonly string[]>> = {
     "scea.com",
     "scei.co.jp",
     "sonyinteractive.com",
+    "playstation.co.uk",
+    "playstation-cloud.com",
+    "playstationplus.com",
+    "playstationstore.com",
+    "scee.com",
+    "gaikai.com",
+    // Login da PSN no console e no aplicativo; o restante de sony.com não é afetado.
+    "account.sony.com",
+  ],
+  whatsapp: [
+    "whatsapp.com",
+    "whatsapp.net",
+    "wa.me",
+    "whatsapp.biz",
+    "whatsapp.cc",
+    "whatsapp.com.br",
+    "whatsapp.info",
+    "whatsapp.org",
+    "whatsapp.tv",
+    "whatsapp-plus.info",
+    "whatsappbrand.com",
   ],
 };
+
+/**
+ * Serviços com garantia de bloqueio total: enquanto bloqueados, entradas da Allowlist do usuário
+ * dentro dos domínios do serviço ficam suspensas, porque no NextDNS a Allowlist sempre vence.
+ */
+const TOTAL_BLOCK_SERVICES = new Set(["playstation-network", "whatsapp"]);
+
+export function hasTotalBlock(serviceId: string): boolean {
+  return TOTAL_BLOCK_SERVICES.has(serviceId);
+}
 
 export function sanitizeServiceDomains(domains: readonly string[]): string[] {
   const normalized = domains.flatMap((domain) => {

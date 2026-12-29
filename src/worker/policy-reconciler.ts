@@ -7,6 +7,9 @@ import type {
   ManagedServiceDomainEntry,
   ServiceDomainRepository,
 } from "../db/service-domain-repository.js";
+import type { AllowExceptions } from "./allow-exceptions.js";
+import { isIndefinite } from "../domain/override-stack.js";
+import { relatedCategoriesForService } from "../integrations/service-metadata.js";
 import type { SyncHealth, SyncRepository } from "../db/sync-repository.js";
 import type { UsageRepository } from "../db/usage-repository.js";
 import { evaluatePolicy, type PolicyReason } from "../domain/policy-engine.js";
@@ -18,7 +21,7 @@ import {
   type ManagedTargetStateRequest,
   type ManagedTargetStateResult,
 } from "../integrations/nextdns-client.js";
-import type { ServiceBlockingDomain } from "../domain/service-domain-policy.js";
+import { hasTotalBlock, type ServiceBlockingDomain } from "../domain/service-domain-policy.js";
 
 interface TargetStateClient {
   setTargetState(target: ManagedTarget, active: boolean): Promise<boolean>;
@@ -41,6 +44,10 @@ interface PolicyReconcilerOptions {
   logFailureGraceMinutes: number;
   serviceDomains?: ServiceDomainRepository;
   getServiceDomains?: () => Promise<Map<string, ServiceBlockingDomain[]>>;
+  /** Libera pela Allowlist serviços soltos explicitamente enquanto a categoria segue bloqueada. */
+  allowExceptions?: AllowExceptions;
+  /** Categorias ativas no NextDNS, inclusive as ligadas fora do painel. */
+  getRemoteCategories?: () => Promise<Map<string, boolean> | null>;
 }
 
 export interface RuleStatus {
@@ -370,7 +377,68 @@ export class PolicyReconciler {
       );
     }
 
+    await this.syncAllowExceptions(contexts, catalogDomains, desiredByTargetId, options.forceDrift);
+
     return (await this.evaluateRules(now)).map((context) => context.status);
+  }
+
+  /**
+   * Bloquear a categoria Jogos derruba todos os jogos; liberar só o Roblox exige colocá-lo na
+   * Allowlist, que tem precedência no NextDNS. Domínios exigidos por outro bloqueio do painel
+   * ficam de fora: a exceção vale contra a categoria, não contra outro serviço bloqueado.
+   */
+  private async syncAllowExceptions(
+    contexts: EvaluatedRule[],
+    catalogDomains: Map<string, ServiceBlockingDomain[]>,
+    desiredByTargetId: Map<string, boolean>,
+    forceDrift = false,
+  ): Promise<void> {
+    if (!this.options.allowExceptions) return;
+    const released = contexts
+      .filter((context) => context.status.reason === "override_allow")
+      .flatMap((context) => context.rule.targets.filter((target) => target.kind === "service"));
+    const desired = new Set<string>();
+    if (released.length > 0) {
+      const blockedCategories = new Set<string>();
+      const managedCategories = new Set<string>();
+      for (const context of contexts) {
+        for (const target of context.rule.targets) {
+          if (target.kind !== "category") continue;
+          managedCategories.add(target.id);
+          if (context.desiredActive) blockedCategories.add(target.id);
+        }
+      }
+      for (const [id, active] of (await this.options.getRemoteCategories?.()) ?? []) {
+        if (active && !managedCategories.has(id)) blockedCategories.add(id);
+      }
+      const blockedDomains = contexts.flatMap((context) =>
+        context.rule.targets.flatMap((target) => {
+          if (desiredByTargetId.get(target.recordId) !== true) return [];
+          if (target.kind === "domain") return [target.id];
+          if (target.kind !== "service") return [];
+          return (catalogDomains.get(target.id) ?? []).map((entry) => entry.domain);
+        }),
+      );
+      const overlaps = (left: string, right: string) =>
+        left === right || left.endsWith(`.${right}`) || right.endsWith(`.${left}`);
+      for (const target of released) {
+        if (!relatedCategoriesForService(target.id).some((id) => blockedCategories.has(id))) continue;
+        for (const { domain } of catalogDomains.get(target.id) ?? []) {
+          if (!blockedDomains.some((blocked) => overlaps(domain, blocked))) desired.add(domain);
+        }
+      }
+    }
+    const suspendUnder = new Set(
+      contexts
+        .filter((context) => context.desiredActive)
+        .flatMap((context) => context.rule.targets)
+        .filter((target) => target.kind === "service" && hasTotalBlock(target.id))
+        .flatMap((target) => (catalogDomains.get(target.id) ?? []).map((entry) => entry.domain)),
+    );
+    await this.options.allowExceptions.sync(
+      { allow: desired, suspendUnder },
+      { force: forceDrift },
+    );
   }
 
   private mergeRequests(requests: ManagedTargetStateRequest[]): ManagedTargetStateRequest[] {
@@ -579,7 +647,11 @@ export class PolicyReconciler {
     now: Date,
   ): Date | null {
     const candidates: Date[] = [];
-    if (rule.override && rule.override.expiresAt > now) candidates.push(rule.override.expiresAt);
+    if (rule.override) {
+      for (const entry of [rule.override, ...rule.override.resume]) {
+        if (entry.expiresAt > now && !isIndefinite(entry.expiresAt)) candidates.push(entry.expiresAt);
+      }
+    }
     if (logsUnavailableSince) {
       const graceEnd = new Date(
         logsUnavailableSince.getTime() + this.options.logFailureGraceMinutes * 60_000,

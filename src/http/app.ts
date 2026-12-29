@@ -21,6 +21,8 @@ import type { PolicyReconciler } from "../worker/policy-reconciler.js";
 import { parseBulkServiceRuleInput } from "../domain/rule-schema.js";
 import type { Catalog } from "../integrations/catalog-service.js";
 import { errorMessage, logger } from "../logger.js";
+import type { ControlService } from "../control/control-service.js";
+import { registerControlRoutes } from "./control-routes.js";
 import { decodeJwtClaims, SessionGuard, type SessionUser } from "./session-guard.js";
 
 interface AuthProvider {
@@ -43,9 +45,14 @@ interface AppDependencies {
     Partial<Pick<PolicyReconciler, "releaseTargets">>;
   nextDns: { getProfile(): Promise<Record<string, unknown>> };
   syncNow(): Promise<void>;
+  /** Controle direto, lista de permitidos e diagnóstico. */
+  controls?: ControlService;
+  version?: string;
   staticDirectory?: string;
   /** Tempo máximo que uma alteração espera a aplicação no NextDNS antes de responder. */
   reconcileBudgetMs?: number;
+  /** Prazo menor para os botões de um toque; a tela acompanha o restante em segundo plano. */
+  controlBudgetMs?: number;
   /** Tempo máximo que "Sincronizar agora" espera antes de seguir em segundo plano. */
   syncBudgetMs?: number;
   session?: {
@@ -236,14 +243,17 @@ export function createApp(dependencies: AppDependencies) {
     }
     return next();
   };
-  const reconcileWithinBudget = async (reason: string): Promise<void> => {
+  const reconcileWithinBudget = async (
+    reason: string,
+    budgetMs = reconcileBudgetMs,
+  ): Promise<void> => {
     const run = dependencies.reconciler.reconcile().then(
       () => undefined,
       (error: unknown) => {
         logger.warn("Falha ao aplicar regras no NextDNS", { reason, error });
       },
     );
-    await settleWithin(run, reconcileBudgetMs);
+    await settleWithin(run, budgetMs);
   };
 
   app.get("/health", (_request, response) => response.json({ status: "ok" }));
@@ -480,7 +490,7 @@ export function createApp(dependencies: AppDependencies) {
     );
   });
   api.get("/integration/status", async (_request, response) => {
-    response.json({ sync: await dependencies.sync.get() });
+    response.json({ sync: await dependencies.sync.get(), version: dependencies.version ?? null });
   });
   api.post("/integration/test", requireCsrf, async (request: AuthenticatedRequest, response) => {
     const profile = await dependencies.nextDns.getProfile();
@@ -520,6 +530,15 @@ export function createApp(dependencies: AppDependencies) {
     if (!outcome.ok) throw outcome.error;
     return response.status(202).json({ ok: true, completed: true });
   });
+  if (dependencies.controls) {
+    registerControlRoutes(api, {
+      controls: dependencies.controls,
+      requireCsrf,
+      applyChanges: (reason) =>
+        reconcileWithinBudget(reason, dependencies.controlBudgetMs ?? 4_000),
+      recordAudit,
+    });
+  }
   app.use("/api", api);
 
   const staticDirectory = dependencies.staticDirectory;
