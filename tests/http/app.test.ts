@@ -173,6 +173,19 @@ describe("HTTP app security and API", () => {
     }
   });
 
+  test("lets the installed application notice a new version right away", async () => {
+    const staticDirectory = await mkdtemp(path.join(tmpdir(), "parental-control-pwa-"));
+    await writeFile(path.join(staticDirectory, "sw.js"), "");
+    await writeFile(path.join(staticDirectory, "manifest.webmanifest"), "{}");
+    const app = makeApp(undefined, undefined, {}, staticDirectory);
+
+    const worker = await request(app).get("/sw.js").expect(200);
+    expect(worker.headers["cache-control"]).toBe("no-cache");
+    const manifest = await request(app).get("/manifest.webmanifest").expect(200);
+    expect(manifest.headers["cache-control"]).toBe("no-cache");
+    expect(manifest.type).toBe("application/manifest+json");
+  });
+
   test("creates independent service rules through the protected bulk endpoint", async () => {
     const app = makeApp();
     const response = await request(app)

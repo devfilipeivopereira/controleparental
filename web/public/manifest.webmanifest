@@ -1,0 +1,42 @@
+{
+  "id": "/",
+  "name": "Tempo de Casa",
+  "short_name": "Tempo de Casa",
+  "description": "Bloqueie e libere aplicativos e sites da rede da casa com um toque.",
+  "lang": "pt-BR",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0d4747",
+  "theme_color": "#0d4747",
+  "categories": ["utilities", "lifestyle"],
+  "launch_handler": { "client_mode": ["navigate-existing", "auto"] },
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icons/monochrome-512.png", "sizes": "512x512", "type": "image/png", "purpose": "monochrome" }
+  ],
+  "shortcuts": [
+    {
+      "name": "Hora de estudar",
+      "description": "Fecha redes, jogos e vídeos pelo tempo escolhido",
+      "url": "/?acao=estudar",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Pausar bloqueios",
+      "description": "Libera tudo, menos conteúdo adulto, pelo tempo escolhido",
+      "url": "/?acao=pausar",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Verificar um site",
+      "description": "Descobre por que um site não abre",
+      "url": "/sites",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

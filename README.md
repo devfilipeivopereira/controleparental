@@ -24,6 +24,16 @@ Painel privado para agenda exata e cota diária estimada por atividade DNS. A ap
 - Interface mobile-first em português, validada em larguras de 320 e 375 pixels e protegida por um único administrador Supabase.
 - Sessão resiliente: renovação automática, botão **Sair** também no celular e em Ajustes, e tolerância a quedas curtas do Supabase Auth sem derrubar o acesso.
 
+## Instalar no celular
+
+No Android, abra o painel no **Chrome** e toque em **Instalar** no convite da tela inicial (ou em Ajustes). Se o botão não aparecer, use o menu ⋮ → **Adicionar à tela inicial** → **Instalar**. O painel ganha ícone próprio, abre em tela cheia e, ao segurar o ícone, mostra os atalhos "Hora de estudar", "Pausar bloqueios" e "Verificar um site". No iPhone, use Safari → Compartilhar → **Adicionar à Tela de Início**.
+
+O aplicativo instalado é o próprio painel: atualiza sozinho e precisa de internet. Sem conexão, ele avisa em vez de mostrar um estado antigo.
+
+## Novidades da 0.4.0
+
+- **Aplicativo na tela inicial** do Android e do iPhone, com ícone, tela cheia e atalhos.
+
 ## Novidades da 0.3.0
 
 - **Desbloquear funciona sempre**: um bloqueio de 30 minutos não apaga mais a liberação que existia antes; ao terminar, tudo volta ao estado anterior. Há também "liberar até eu mudar", sem precisar inventar uma data distante.
@@ -123,7 +133,7 @@ O procedimento completo e os critérios de validação estão em [docs/DEPLOYMEN
 5. Exporte `ADMIN_USER_ID`, `NEXTDNS_PROFILE_ID` e `APP_IMAGE`; construa a imagem e implante:
 
    ```sh
-   docker build -t nextdns-parental-control:0.3.0 .
+   docker build -t nextdns-parental-control:0.4.0 .
    docker stack deploy -c deploy/stack.yml nextdns-parental
    ```
 

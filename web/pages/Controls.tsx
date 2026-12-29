@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { api } from "../api";
 import { ConfirmDialog } from "../components/ConfirmDialog";
 import { ControlRow } from "../components/ControlRow";
 import { ControlSheet } from "../components/ControlSheet";
 import { DurationPicker } from "../components/DurationPicker";
+import { InstallBanner } from "../components/InstallApp";
 import {
   controlKey,
   filterControls,
@@ -66,6 +67,16 @@ export function Controls() {
   const [toast, setToast] = useState<Toast | null>(null);
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
   const inFlight = useRef(0);
+  const [params, setParams] = useSearchParams();
+
+  // Atalhos do ícone no Android. Só abrem a escolha do tempo; nada muda sem um toque.
+  const shortcut = params.get("acao");
+  useEffect(() => {
+    if (!shortcut) return;
+    if (shortcut === "estudar") setPreset("study");
+    else if (shortcut === "pausar") setPreset("release");
+    setParams({}, { replace: true });
+  }, [shortcut, setParams]);
 
   const load = useCallback(async () => {
     try {
@@ -278,7 +289,7 @@ export function Controls() {
           <h1>Bloquear e liberar</h1>
           <p className="muted">
             {data
-              ? `${counts.blocked} bloqueados · ${counts.allowed} liberados`
+              ? `${counts.blocked} ${counts.blocked === 1 ? "bloqueado" : "bloqueados"} · ${counts.allowed} ${counts.allowed === 1 ? "liberado" : "liberados"}`
               : "Carregando o estado da rede…"}
           </p>
         </div>
@@ -298,6 +309,8 @@ export function Controls() {
           O NextDNS não respondeu agora. A lista mostra o último estado conhecido pelo painel.
         </div>
       )}
+
+      <InstallBanner />
 
       <div className="preset-row">
         <button type="button" className="preset" onClick={() => setPreset("study")}>

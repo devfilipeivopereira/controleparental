@@ -560,6 +560,9 @@ export function createApp(dependencies: AppDependencies) {
         setHeaders: (response, filePath) => {
           if (dependencies.production && filePath.includes(`${path.sep}assets${path.sep}`)) {
             response.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          } else if (/(?:sw\.js|\.webmanifest)$/.test(filePath)) {
+            // O aplicativo instalado confere estes dois para saber se há versão nova.
+            response.setHeader("Cache-Control", "no-cache");
           }
         },
       }),

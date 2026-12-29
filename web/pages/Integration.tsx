@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../api";
+import { InstallSettings } from "../components/InstallApp";
 import { useLogout } from "../components/Layout";
 import { Protections } from "../components/Protections";
 
@@ -9,6 +10,11 @@ interface IntegrationStatus {
   sync?: { state: string; lastSuccessAt: string | null; lastError: string | null };
   version?: string | null;
 }
+
+const SYNC_LABELS: Record<string, string> = {
+  healthy: "Funcionando",
+  degraded: "Com falhas na leitura do NextDNS",
+};
 
 interface ActionResult {
   logs?: { enabled: boolean; domainsVisible: boolean; ready: boolean };
@@ -76,7 +82,7 @@ export function Integration() {
           <h2>Perfil da rede</h2>
           <p>
             <span className={`dot ${status.sync?.state === "healthy" ? "ok" : "warn"}`} />
-            {status.sync?.state ?? "Inicializando"}
+            {SYNC_LABELS[status.sync?.state ?? ""] ?? "Inicializando"}
           </p>
           <small>
             {status.sync?.lastSuccessAt
@@ -102,6 +108,7 @@ export function Integration() {
         </div>
       </section>
       {message && <div className="notice" role="status">{message}</div>}
+      <InstallSettings />
       <Protections />
       <section className="info-grid">
         <article><span>01</span><h3>Agenda exata</h3><p>O painel ativa ou desativa os alvos nos horários definidos.</p></article>

@@ -32,11 +32,14 @@ npm run dev
 | `npm run build` | Compila React e TypeScript do servidor |
 | `npm run test:e2e` | Executa o fluxo administrativo em Chromium |
 | `npm run preview:mock` | Serve a interface compilada com um NextDNS simulado em memória e o reconciliador real |
+| `npm run icons:app` | Redesenha os ícones do aplicativo em `web/public/icons` |
 | `npm run migrate` | Aplica migrações no banco configurado |
 | `npm run catalog:update` | Atualiza o snapshot oficial versionado de serviços |
 | `npm run icons:update` | Regenera os SVGs locais e o aviso de terceiros |
 
-Antes do E2E local, execute `npm run build`, pois o preview serve `dist/web`.
+Antes do E2E local, execute `npm run build`, pois o preview serve `dist/web`. Para rodar partes da suíte ao mesmo tempo, dê a cada uma a sua porta: `PREVIEW_PORT=3101 npx playwright test install`.
+
+`web/public` guarda o que o navegador busca por endereço fixo: manifesto, ícones, `sw.js` e a página sem conexão. O service worker não guarda telas nem respostas da API; ao mudar um arquivo da lista `FILES`, troque também o nome do `CACHE`.
 
 ## Estratégia de testes
 

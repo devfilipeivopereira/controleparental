@@ -24,6 +24,8 @@ O sistema usa double-submit cookie. Operações mutáveis precisam do cookie `pc
 
 Tokens não são armazenados em `localStorage` ou `sessionStorage`.
 
+O aplicativo instalado usa a mesma sessão e os mesmos cookies do navegador. O service worker guarda apenas a página "Sem conexão", nunca dados da família. Os atalhos do ícone só abrem uma tela: um link com `?acao=` não bloqueia nem libera nada sem um toque.
+
 ## Secrets
 
 Em produção, use somente:

@@ -18,6 +18,7 @@ import { AllowExceptions } from "../src/worker/allow-exceptions.js";
 import { PolicyReconciler } from "../src/worker/policy-reconciler.js";
 import { FakeNextDns } from "./fake-nextdns.js";
 
+const port = Number(process.env.PREVIEW_PORT ?? 3100);
 const database = newDb();
 const adapter = database.adapters.createPg();
 const pool = new adapter.Pool() as Pool;
@@ -71,7 +72,7 @@ const controls = new ControlService({
 });
 const app = createApp({
   production: false,
-  publicBaseUrl: "http://127.0.0.1:3100",
+  publicBaseUrl: `http://127.0.0.1:${port}`,
   auth: {
     login: async () => session,
     refresh: async () => session,
@@ -90,4 +91,4 @@ const app = createApp({
   syncNow: async () => undefined,
   staticDirectory: path.join(process.cwd(), "dist", "web"),
 });
-app.listen(3100, "127.0.0.1", () => process.stdout.write("Preview em http://127.0.0.1:3100\n"));
+app.listen(port, "127.0.0.1", () => process.stdout.write(`Preview em http://127.0.0.1:${port}\n`));
