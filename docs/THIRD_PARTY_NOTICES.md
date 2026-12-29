@@ -4,6 +4,8 @@
 
 Os caminhos SVG de marcas usados no catálogo visual são gerados a partir de Simple Icons 11.15.0, distribuído sob a licença CC0-1.0. O ícone histórico do Hulu vem do mesmo projeto e da mesma licença.
 
+As cores de fundo seguem a identidade pública de cada marca. Character.AI, Disney+, Fortnite, Free Fire, Mercado Livre, Shein e Supercell não têm símbolo nessa versão da biblioteca e usam iniciais sobre a cor da marca.
+
 Simple Icons e esta aplicação não são afiliados às marcas representadas. Nomes e logotipos pertencem a seus respectivos titulares e são usados apenas para identificar os serviços configuráveis.
 
 O arquivo `web/assets/service-icons.generated.ts` contém somente os ícones selecionados. O navegador não consulta o site do Simple Icons nem qualquer CDN de logotipos.

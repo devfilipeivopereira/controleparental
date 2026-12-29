@@ -64,9 +64,9 @@ docker secret ls --format '{{.Name}}'
 ## Imagem e stack
 
 ```sh
-docker build -t nextdns-parental-control:0.2.0 .
+docker build -t nextdns-parental-control:0.3.0 .
 
-export APP_IMAGE=nextdns-parental-control:0.2.0
+export APP_IMAGE=nextdns-parental-control:0.3.0
 export ADMIN_USER_ID=UUID_DO_ADMIN
 export NEXTDNS_PROFILE_ID=ID_DO_PERFIL
 
@@ -132,7 +132,7 @@ Mantenha pelo menos a imagem anterior no nó:
 docker service rollback nextdns-parental_app
 ```
 
-O Swarm também executa rollback automático quando uma atualização não estabiliza em 45 segundos. A migração 004 é aditiva e pode permanecer no banco durante rollback para 0.1.9; antes de uma reversão que envolva migração destrutiva futura, consulte o procedimento específico da versão.
+O Swarm também executa rollback automático quando uma atualização não estabiliza em 45 segundos. A migração 005 é aditiva e a 0.2.0 funciona com ela, mas não desfaz mudanças na Allowlist; siga antes a seção "Bloqueio total e exceções na Allowlist" de [OPERATIONS.md](OPERATIONS.md). A migração 004 é aditiva e pode permanecer no banco durante rollback para 0.1.9; antes de uma reversão que envolva migração destrutiva futura, consulte o procedimento específico da versão.
 
 ## Referências oficiais
 

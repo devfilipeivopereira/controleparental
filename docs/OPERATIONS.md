@@ -83,11 +83,25 @@ ORDER BY service_id;
 
 Um domínio sem reivindicações é órfão e será limpo no próximo ciclo. Não o apague manualmente do banco: isso perderia a informação de propriedade necessária para uma remoção segura no NextDNS.
 
-## Bloqueio rápido e exclusão
+## Controle direto e exclusão
 
-Na seção **Bloqueio rápido de categorias**, tocar em **Bloquear** cria uma regra contínua. Quando a categoria já está configurada, **Gerenciar** abre a regra existente para adicionar horários, desativá-la ou ajustar outros detalhes. Categorias não aceitam cota.
+Na tela **Bloquear e liberar**, a chave muda o item na hora e **Desfazer** restaura o estado anterior. Tocar no nome abre as opções por tempo, até um horário e a programação. "Aplicando…" indica que o NextDNS ainda não confirmou tudo.
+
+Se algo liberado continuar bloqueado no aparelho, use **Sites → Verificar**. Quando o painel já mostra "liberado", o aparelho está com a resposta antiga guardada: feche e abra o app ou alterne o modo avião.
 
 O botão **Excluir** de cada cartão exige confirmação. Depois do `204`, o cartão é removido e a fila durável libera o alvo no próximo ciclo de reconciliação. Em caso de falha, o cartão permanece no dashboard e pode ser tentado novamente. Não remova linhas diretamente do banco, pois isso ignoraria a fila de liberação e a auditoria.
+
+## Bloqueio total e exceções na Allowlist
+
+Para ver o que o painel alterou na Allowlist:
+
+```sql
+SELECT domain, origin, last_error
+FROM parental_control.managed_allow_domains
+ORDER BY domain;
+```
+
+`suspended` são entradas suas desativadas por um bloqueio total; `created` e `activated` existem por causa de um serviço liberado dentro de uma categoria bloqueada. Antes de voltar para uma versão anterior à 0.3.0, libere PlayStation e WhatsApp e encerre essas exceções no painel até a consulta ficar vazia: versões antigas não sabem desfazê-las.
 
 ## Retenção
 

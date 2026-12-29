@@ -67,6 +67,8 @@ O painel nunca substitui coleções completas. Antes de escrever, ele lê cada c
 
 O modo amplo bloqueia deliberadamente alguns domínios compartilhados. Essa decisão pode afetar páginas ou aplicativos relacionados, mas não autoriza inferir pais genéricos como `googleapis.com`, CDNs inteiras da Akamai/AWS ou outros domínios que não estejam na fonte oficial ou nos complementos aprovados.
 
+Na Allowlist, o painel só altera entradas em três situações: exceção de um serviço dentro de uma categoria bloqueada, bloqueio total de PlayStation Network e WhatsApp, e adição ou remoção pedida na tela Sites. As duas primeiras são registradas antes da escrita e desfeitas ao final; todas passam por sessão, CSRF e auditoria.
+
 Alterações nas opções globais de log não fazem parte da integração e exigem confirmação humana explícita.
 
 ## Relato de vulnerabilidade

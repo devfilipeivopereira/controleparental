@@ -5,8 +5,11 @@ Painel privado para agenda exata e cota diária estimada por atividade DNS. A ap
 ## Funcionalidades
 
 - Regras para serviços conhecidos, categorias NextDNS e domínios personalizados.
-- Bloqueio contínuo das categorias NextDNS diretamente no dashboard com um toque; categorias configuradas abrem sua regra para edição.
-- Catálogo visual com os 43 serviços oficiais atuais, busca, filtros e logotipos locais.
+- Tela inicial **Bloquear e liberar**: um toque por serviço, categoria ou site, com busca, filtros, ações por grupo, desfazer e retorno automático.
+- Estado real do NextDNS: o que foi ligado fora do painel também aparece e pode ser liberado.
+- Bloqueio total de PlayStation Network e WhatsApp, inclusive contra endereços da lista de permitidos.
+- Diagnóstico de "por que este site não abre?", bloqueios recentes e lista de sempre permitidos.
+- Catálogo com os 43 serviços oficiais e 14 mantidos pelo painel (Kwai, Free Fire, Threads, YouTube Kids, Shopee e outros), com logotipos coloridos locais.
 - Bloqueio amplo em duas camadas para serviços: controle nativo NextDNS e Denylist com todos os domínios oficiais conhecidos e complementos versionados.
 - Uma leitura por coleção durante a reconciliação e somente escritas divergentes, mesmo quando uma regra cobre dezenas de domínios.
 - Seleção de vários serviços com criação de uma regra e uma cota independentes para cada um.
@@ -20,6 +23,16 @@ Painel privado para agenda exata e cota diária estimada por atividade DNS. A ap
 - Coleta paginada e contínua dos logs NextDNS com checkpoint e deduplicação.
 - Interface mobile-first em português, validada em larguras de 320 e 375 pixels e protegida por um único administrador Supabase.
 - Sessão resiliente: renovação automática, botão **Sair** também no celular e em Ajustes, e tolerância a quedas curtas do Supabase Auth sem derrubar o acesso.
+
+## Novidades da 0.3.0
+
+- **Desbloquear funciona sempre**: um bloqueio de 30 minutos não apaga mais a liberação que existia antes; ao terminar, tudo volta ao estado anterior. Há também "liberar até eu mudar", sem precisar inventar uma data distante.
+- **Nada escondido**: categorias e serviços ligados direto no site do NextDNS aparecem como bloqueados e podem ser liberados no mesmo botão. Se o perfil for alterado por fora, o painel percebe e corrige.
+- **Mais específico**: com Jogos bloqueado é possível liberar só o Roblox, por um tempo ou até mudar. O painel usa a Allowlist enquanto a exceção durar e limpa tudo depois.
+- **Bloqueio total**: PlayStation Network (incluindo o login em `account.sony.com`) e WhatsApp suspendem os endereços permitidos que furariam o bloqueio e os devolvem ao liberar.
+- **Atalhos**: "Hora de estudar" e "Pausar bloqueios", com volta automática.
+- **Sites e diagnóstico**: explica a causa de um bloqueio e resolve na mesma tela.
+- **Proteções da rede** em Ajustes: impedir VPN, busca segura e YouTube restrito.
 
 ## Novidades da 0.2.0
 
@@ -60,6 +73,10 @@ Painel privado para agenda exata e cota diária estimada por atividade DNS. A ap
 - Uma conexão TCP/QUIC já estabelecida pode continuar até precisar resolver DNS novamente.
 - Categorias amplas aceitam agenda, mas não cota.
 - Após 30 minutos sem logs, regras com cota tentam bloquear até a coleta se recuperar.
+- O bloqueio vale para quem usa o DNS da casa. No 4G/5G, ou com outro DNS configurado no aparelho, ele não se aplica; "Impedir VPN e atalhos" reduz os desvios.
+- WhatsApp e consoles podem manter uma conexão já aberta por alguns minutos, e aplicativos que guardam endereços IP só são barrados por completo com uma regra no roteador.
+- YouTube Kids e YouTube Music usam servidores do YouTube: dá para bloqueá-los separadamente, mas não para mantê-los abertos com o YouTube bloqueado. YouTube Shorts não tem endereço próprio e não pode ser separado por DNS.
+- O painel controla um perfil NextDNS; não há regras diferentes por aparelho.
 - O modo amplo pode afetar serviços relacionados ao bloquear domínios compartilhados, como `ggpht.com`, `facebook.net`, `fbcdn.net` e domínios corporativos da Sony.
 - A lista é atualizada e verificável, mas nenhum bloqueio DNS consegue prometer cobertura eterna de domínios e conexões futuras de terceiros.
 
@@ -106,7 +123,7 @@ O procedimento completo e os critérios de validação estão em [docs/DEPLOYMEN
 5. Exporte `ADMIN_USER_ID`, `NEXTDNS_PROFILE_ID` e `APP_IMAGE`; construa a imagem e implante:
 
    ```sh
-   docker build -t nextdns-parental-control:0.2.0 .
+   docker build -t nextdns-parental-control:0.3.0 .
    docker stack deploy -c deploy/stack.yml nextdns-parental
    ```
 

@@ -33,6 +33,33 @@ Login:
 
 Somente o usuário cujo UUID é igual a `ADMIN_USER_ID` é aceito, mesmo que outras credenciais Supabase sejam válidas.
 
+## Controle direto
+
+| Método | Rota | Descrição |
+| --- | --- | --- |
+| `GET` | `/api/controls` | Todos os serviços, categorias e sites com o estado efetivo e o motivo |
+| `POST` | `/api/controls/apply` | Bloqueia, libera ou devolve à programação até 100 itens |
+| `POST` | `/api/controls/undo` | Restaura o estado devolvido em `undo` por `apply` |
+| `GET` / `PATCH` | `/api/protections` | `safeSearch`, `youtubeRestrictedMode` e `blockBypass` do perfil |
+| `GET` / `POST` | `/api/allowlist` | Lista e adiciona endereços sempre permitidos |
+| `DELETE` | `/api/allowlist/:domain` | Remove um endereço da lista |
+| `GET` | `/api/diagnose?domain=` | Causas do bloqueio e consultas recentes do endereço |
+| `GET` | `/api/blocked-recent` | Endereços bloqueados há pouco, agrupados |
+
+```json
+{
+  "items": [{ "kind": "service", "id": "whatsapp" }],
+  "mode": "block",
+  "minutes": 60
+}
+```
+
+`mode` aceita `allow`, `block` ou `auto` (volta à programação). Use `minutes` ou `until` (ISO 8601) para uma ação temporária; sem nenhum dos dois, ela vale até a próxima mudança. A regra é criada quando ainda não existe.
+
+Cada item informa `state` (`blocked`/`allowed`, já considerando categorias, outros serviços e o que foi ligado direto no NextDNS), `applied` (`ok`, `pending`, `error`), `reason`, `manual`, `nextChangeAt`, `blockedBy`, `exception`, `allowlistConflicts`, `totalBlock` e `partial`. `GET /api/controls` lê o perfil NextDNS no máximo uma vez por minuto; se ele não responder, `remoteAvailable` vale `false`.
+
+As duas rotas de consulta ao registro (`diagnose` e `blocked-recent`) aceitam 30 chamadas por minuto.
+
 ## Dashboard e catálogo
 
 | Método | Rota | Descrição |
@@ -42,9 +69,7 @@ Somente o usuário cujo UUID é igual a `ADMIN_USER_ID` é aceito, mesmo que out
 
 Cada estado do dashboard contém decisão, motivo, uso, limite, próxima transição, estado aplicado e saúde da sincronização.
 
-O dashboard também oferece a criação rápida de uma regra de categoria. Essa ação usa os endpoints existentes e não chama o NextDNS pelo navegador: `GET /api/catalog` fornece as categorias, `POST /api/rules` cria a regra e a atualização normal do dashboard reflete o novo estado.
-
-Cada serviço do catálogo contém `id`, `name`, `domains`, `blockingDomains`, `blockingEntries`, `blockingDomainCount`, `protectionMode`, `group`, `iconKey` e aliases opcionais. `domains` é a lista efetiva usada para reconhecer atividade; `blockingDomains` é a versão consolidada enviada à Denylist; cada item de `blockingEntries` informa origem `official` ou `supplemental`; e `protectionMode` vale `broad`. Quando já existe uma regra individual, `configuredRuleId` aponta para a edição dessa regra. Os ícones são empacotados no frontend; esta rota não busca imagens externas.
+Cada serviço do catálogo contém `id`, `name`, `domains`, `blockingDomains`, `blockingEntries`, `blockingDomainCount`, `protectionMode`, `group`, `iconKey` e aliases opcionais. `domains` é a lista efetiva usada para reconhecer atividade; `blockingDomains` é a versão consolidada enviada à Denylist; cada item de `blockingEntries` informa origem `official` ou `supplemental`; e `protectionMode` vale `broad`. `origin` diferencia serviços com controle nativo (`nextdns`) dos aplicados só pela Denylist (`panel`). Quando já existe uma regra individual, `configuredRuleId` aponta para a edição dessa regra. Os ícones são empacotados no frontend; esta rota não busca imagens externas.
 
 ## Regras
 
@@ -123,8 +148,8 @@ Para alvos `service`, criar, atualizar, desativar ou excluir aciona reconciliaç
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
-| `POST` | `/api/rules/:id/override` | Cria ou substitui a exceção atual |
-| `DELETE` | `/api/rules/:id/override` | Remove a exceção atual |
+| `POST` | `/api/rules/:id/override` | Cria uma exceção; a anterior volta a valer se durar mais |
+| `DELETE` | `/api/rules/:id/override` | Remove a exceção atual e as guardadas |
 
 ```json
 {
@@ -148,7 +173,7 @@ Para alvos `service`, criar, atualizar, desativar ou excluir aciona reconciliaç
 
 | Método | Rota | Descrição |
 | --- | --- | --- |
-| `GET` | `/api/integration/status` | Checkpoint e saúde da coleta |
+| `GET` | `/api/integration/status` | Checkpoint, saúde da coleta e versão da aplicação |
 | `POST` | `/api/integration/test` | Testa perfil e verifica pré-requisitos de logs |
 | `POST` | `/api/integration/sync` | Executa backfill e reconciliação; responde `202` com `completed: false` se continuar em segundo plano após 15 s |
 

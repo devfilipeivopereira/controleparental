@@ -48,7 +48,7 @@ As tabelas principais são:
 - `rules`: configuração geral da regra;
 - `targets`: serviços, categorias ou domínios e metadados do último estado aplicado;
 - `day_policies` e `schedule_windows`: cotas e janelas semanais;
-- `overrides`: exceção temporária atual, no máximo uma por regra;
+- `overrides`: ação manual atual, no máximo uma por regra; `resume` guarda as anteriores que duram mais;
 - `matched_events`: eventos DNS detalhados correspondentes aos alvos controlados;
 - `usage_minutes`: minutos estimados, deduplicados por regra, data local e minuto;
 - `sync_state`: checkpoint, saúde e início da degradação dos logs;
@@ -56,6 +56,7 @@ As tabelas principais são:
 - `catalog_snapshot`: último catálogo oficial validado.
 - `pending_target_releases`: fila durável de alvos retirados por edição ou exclusão.
 - `managed_service_domains`: estado remoto e propriedade de cada entrada derivada da Denylist;
+- `managed_allow_domains`: o que o painel mudou na Allowlist e precisa desfazer;
 - `service_domain_claims`: relação entre um alvo de serviço e os domínios que ele exige no snapshot atual.
 
 Um índice único em `(kind, external_id)` impede que um alvo pertença a mais de uma regra.
@@ -77,6 +78,8 @@ Quando agenda e cota estão ativas, ambas precisam permitir o acesso. Categorias
 
 Uma regra ativa sem agenda e sem cota é intencionalmente um bloqueio contínuo. O dashboard usa essa forma para bloquear uma categoria em um toque; a regra criada permanece individual e editável. Regra desativada e exceções temporárias continuam com precedência superior.
 
+Uma ação temporária é empilhada sobre a anterior. Bloquear por 30 minutos algo liberado até amanhã volta a liberado depois dos 30 minutos; sem outra ação válida, vale a regra. Ações do mesmo tipo se substituem. "Até eu mudar" é gravado com validade em 2100, uma data que versões anteriores também entendem.
+
 Janelas noturnas são divididas internamente em dois trechos. Todo cálculo diário usa `America/Sao_Paulo`; o saldo reinicia à meia-noite local.
 
 ## Aplicação no NextDNS
@@ -93,18 +96,35 @@ O cliente lê cada coleção necessária uma vez por lote, calcula todas as dife
 
 Respostas HTTP 200 com `{errors:[...]}` são tratadas como falha. Somente HTTP 429 e 5xx são repetidos com backoff. A integração permanece isolada porque a API NextDNS é beta.
 
+### Exceções dentro de uma categoria e bloqueio total
+
+No NextDNS a Allowlist vence qualquer bloqueio. O painel usa essa precedência em dois casos, sempre registrando antes o que fará em `managed_allow_domains`:
+
+- **serviço liberado com a categoria bloqueada**: os domínios do serviço entram na Allowlist enquanto a liberação durar, exceto os exigidos por outro serviço bloqueado;
+- **bloqueio total** (`playstation-network` e `whatsapp`): entradas ativas da Allowlist dentro dos domínios do serviço são desativadas e reativadas quando o bloqueio termina.
+
+Entradas criadas pelo painel são removidas ao final; entradas do usuário voltam exatamente ao estado anterior e as demais nunca são tocadas.
+
+### Estado real e divergências
+
+`GET /api/controls` cruza as regras com uma leitura do perfil mantida por até 60 segundos. Itens ativos sem regra aparecem como "ligado direto no NextDNS". Quando um alvo gerenciado difere do que o painel aplicou, uma reconciliação completa é disparada, no máximo a cada dois minutos. Todo toque também invalida a última conferência dos alvos da regra, para que a escrita aconteça mesmo que o painel acreditasse já estar no estado pedido.
+
 ## Catálogo de serviços
 
 O catálogo é atualizado semanalmente a partir do repositório oficial [`nextdns/services`](https://github.com/nextdns/services), indicado também pelo repositório oficial [`nextdns/metadata`](https://github.com/nextdns/metadata) como fonte dos serviços de parental control. Antes de baixar a árvore completa, o worker compara o commit remoto com o snapshot atual. Um snapshot só substitui o anterior quando é válido e não vazio. Em caso de falha, o sistema usa o último snapshot PostgreSQL ou o snapshot completo com 43 serviços embutido na aplicação.
 
 Cada lista efetiva combina os domínios oficiais e os complementos versionados aprovados para Instagram, Facebook, YouTube e PlayStation Network. Comentários inline e padrões que não são FQDN válidos para a Denylist são descartados. Um subdomínio redundante é consolidado somente quando o pai explícito está na mesma lista; `youtube.googleapis.com`, por exemplo, nunca é ampliado para `googleapis.com`.
 
+Serviços que o NextDNS não oferece ficam em `src/integrations/panel-services.ts`. Eles seguem o mesmo fluxo, mas só pela Denylist, sem controle nativo.
+
+Desde dezembro de 2026 os repositórios `nextdns/services` e `nextdns/metadata` respondem 404. O painel continua com o último snapshot válido e tenta de novo uma vez por dia; complementos novos devem entrar pelas listas versionadas.
+
 Os metadados de grupo, nome, aliases e chave de ícone ficam versionados. Os caminhos SVG derivados de Simple Icons são gerados no build de manutenção e entregues localmente, sem chamadas a CDNs ou APIs de logotipo.
 
 ## Economia de solicitações
 
+- `GET /api/controls` reaproveita a leitura do perfil por até 60 segundos; escritas de um lote usam quatro conexões simultâneas.
 - `GET /api/dashboard` usa apenas PostgreSQL e o motor local de políticas; não reconcilia nem chama NextDNS.
-- Criar ou excluir uma categoria rápida faz uma única mutação HTTP local e uma atualização normal do dashboard, sem polling adicional nem chamadas NextDNS no navegador.
 - A interface atualiza o dashboard a cada 60 segundos somente enquanto a aba está visível.
 - O worker mantém uma única conexão SSE e usa checkpoint com sobreposição de cinco minutos e deduplicação.
 - Escritas remotas ocorrem apenas em transições, liberações pendentes ou divergência confirmada.

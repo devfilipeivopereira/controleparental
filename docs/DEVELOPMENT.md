@@ -31,7 +31,7 @@ npm run dev
 | `npm test` | Executa testes unitários, integração e segurança |
 | `npm run build` | Compila React e TypeScript do servidor |
 | `npm run test:e2e` | Executa o fluxo administrativo em Chromium |
-| `npm run preview:mock` | Serve a interface compilada com integrações falsas locais |
+| `npm run preview:mock` | Serve a interface compilada com um NextDNS simulado em memória e o reconciliador real |
 | `npm run migrate` | Aplica migrações no banco configurado |
 | `npm run catalog:update` | Atualiza o snapshot oficial versionado de serviços |
 | `npm run icons:update` | Regenera os SVGs locais e o aviso de terceiros |
@@ -46,8 +46,8 @@ Antes do E2E local, execute `npm run build`, pois o preview serve `dist/web`.
 - autenticação: UUID não autorizado, refresh e logout;
 - HTTP: cookies, CSRF, rate limit, validação, overrides e ausência de segredos;
 - worker: precedência, tolerância de logs, drift, bloqueio em duas camadas, domínios compartilhados e propriedade de denylist;
-- E2E: login, renovação de sessão, criação individual e em lote, bloqueio contínuo de categoria, exclusão confirmada, bloqueio temporário, edição que cancela override, múltiplas janelas, cota persistida, histórico, auditoria e dashboard.
-- mobile: catálogo, dashboard, categorias rápidas, alvos de toque com pelo menos 44 px, diálogo acessível, navegação inferior e ausência de overflow em 320×720 e 375×812.
+- E2E: login, renovação de sessão, bloqueio e liberação com um toque, desfazer, exceção dentro de categoria, bloqueio total, diagnóstico, criação individual e em lote, exclusão confirmada, bloqueio temporário, edição que cancela override, múltiplas janelas, cota persistida, histórico, auditoria e dashboard.
+- mobile: controle direto, catálogo, horários, sites, alvos de toque com pelo menos 44 px, diálogo acessível, navegação inferior e ausência de overflow em 320×720 e 375×812.
 
 ## CI
 
