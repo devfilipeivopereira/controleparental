@@ -615,7 +615,11 @@ describe("PolicyReconciler", () => {
       timezone: "America/Sao_Paulo",
       logFailureGraceMinutes: 30,
     });
-    const oneHourLater = new Date(Date.now() + 60 * 60_000);
+    // A janela liberada termina às 23:59; nesse minuto a regra bloquearia de verdade.
+    let oneHourLater = new Date(Date.now() + 60 * 60_000);
+    if (oneHourLater.toISOString().slice(14, 16) === "59") {
+      oneHourLater = new Date(oneHourLater.getTime() - 2 * 60_000);
+    }
 
     await reconciler.reconcile(oneHourLater);
     expect(setTargetStateDetailed).not.toHaveBeenCalled();
