@@ -6,22 +6,23 @@ test("login, regra, exceção, histórico e dashboard", async ({ page }) => {
   await page.getByLabel("Senha").fill("preview123");
   await page.getByRole("button", { name: "Entrar no painel" }).click();
 
-  await expect(page.getByRole("heading", { name: "Visão geral" })).toBeVisible();
-  let dashboardRequests = 0;
-  await page.route("**/api/dashboard", async (route) => {
-    dashboardRequests += 1;
-    if (dashboardRequests === 1) {
+  await expect(page.getByRole("heading", { name: "Bloquear e liberar" })).toBeVisible();
+  let controlRequests = 0;
+  await page.route("**/api/controls", async (route) => {
+    controlRequests += 1;
+    if (controlRequests === 1) {
       await route.fulfill({ status: 401, contentType: "application/json", body: '{"error":"Sessão expirada"}' });
     } else {
       await route.continue();
     }
   });
   await page.reload();
-  await expect.poll(() => dashboardRequests).toBe(2);
-  await expect(page.getByRole("heading", { name: "Visão geral" })).toBeVisible();
-  await page.unroute("**/api/dashboard");
+  await expect.poll(() => controlRequests).toBe(2);
+  await expect(page.getByRole("heading", { name: "Bloquear e liberar" })).toBeVisible();
+  await page.unroute("**/api/controls");
 
-  await page.getByRole("link", { name: /Adicionar serviço|Escolher serviços/ }).first().click();
+  await page.getByRole("link", { name: "Horários e cotas" }).click();
+  await page.getByRole("link", { name: "Nova regra" }).click();
   await page.getByRole("button", { name: "Usar categoria ou domínio" }).click();
   await page.getByLabel("Nome da regra").fill("Streaming da família");
   await page.getByPlaceholder("exemplo.com").fill("example.com");
@@ -41,6 +42,6 @@ test("login, regra, exceção, histórico e dashboard", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Histórico" })).toBeVisible();
   await page.getByRole("link", { name: "Auditoria" }).click();
   await expect(page.getByRole("heading", { name: "Auditoria" })).toBeVisible();
-  await page.getByRole("link", { name: "Visão geral" }).click();
+  await page.getByRole("link", { name: "Horários e cotas" }).click();
   await expect(page.getByRole("heading", { name: "Streaming da família" })).toBeVisible();
 });

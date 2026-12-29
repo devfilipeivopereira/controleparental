@@ -5,7 +5,7 @@ async function login(page: Page) {
   await page.getByLabel("E-mail").fill("admin@example.com");
   await page.getByLabel("Senha").fill("preview123");
   await page.getByRole("button", { name: "Entrar no painel" }).click();
-  await expect(page.getByRole("heading", { name: "Visão geral" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Bloquear e liberar" })).toBeVisible();
 }
 
 const fitsViewport = (page: Page) =>
@@ -42,7 +42,7 @@ test.describe("sessão no celular", () => {
 
 test("sai pela tela de ajustes e o botão voltar não reabre o painel", async ({ page }) => {
   await login(page);
-  await page.getByRole("link", { name: "Integração" }).click();
+  await page.getByRole("link", { name: "Ajustes" }).click();
   const account = page.getByRole("region", { name: "Sessão deste aparelho" });
   await account.getByRole("button", { name: "Sair com segurança" }).click();
   await expect(page.getByRole("heading", { name: "Bem-vindo de volta" })).toBeVisible();
@@ -55,7 +55,7 @@ test("sai pela tela de ajustes e o botão voltar não reabre o painel", async ({
 test("renova o token CSRF perdido sem pedir novo login", async ({ page, context }) => {
   await login(page);
   await context.clearCookies({ name: "pc_csrf" });
-  await page.getByRole("link", { name: "Integração" }).click();
+  await page.getByRole("link", { name: "Ajustes" }).click();
   await page.getByRole("button", { name: "Sincronizar agora" }).click();
   await expect(page.getByRole("status")).toHaveText("Sincronização concluída.");
 

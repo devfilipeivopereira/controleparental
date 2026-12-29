@@ -10,13 +10,15 @@ test("cria um serviço e administra sua regra pelo dashboard móvel", async ({ p
 
   const navigation = page.getByRole("navigation", { name: "Navegação principal" });
   await expect(navigation.getByRole("link", { name: "Início" })).toBeVisible();
-  await expect(navigation.getByRole("link", { name: "Serviços" })).toBeVisible();
+  await expect(navigation.getByRole("link", { name: "Horários" })).toBeVisible();
+  await expect(navigation.getByRole("link", { name: "Sites" })).toBeVisible();
   await expect(navigation.getByRole("link", { name: "Histórico" })).toBeVisible();
   await expect(navigation.getByRole("link", { name: "Ajustes" })).toBeVisible();
 
-  await navigation.getByRole("link", { name: "Serviços" }).click();
+  await navigation.getByRole("link", { name: "Horários" }).click();
+  await page.getByRole("link", { name: "Nova regra" }).click();
   await page.getByPlaceholder("Buscar serviço").fill("YouTube");
-  await page.getByRole("button", { name: "Selecionar YouTube" }).click();
+  await page.getByRole("button", { name: "Selecionar YouTube", exact: true }).click();
   await page.getByRole("button", { name: "Configurar 1 serviço" }).click();
   await page.getByRole("button", { name: "Continuar" }).click();
   await page.getByRole("button", { name: "Criar regras" }).click();
@@ -32,7 +34,7 @@ test("cria um serviço e administra sua regra pelo dashboard móvel", async ({ p
 
   await card.getByRole("button", { name: "Bloquear 30 min" }).click();
   await expect(card.getByText("Bloqueio temporário")).toBeVisible();
-  await expect(card.getByText("Remover exceção ativa")).toBeVisible();
+  await expect(card.getByText("Voltar à programação")).toBeVisible();
   await card.getByRole("link", { name: "Editar YouTube" }).click();
   await expect(page.getByRole("heading", { name: "Editar limite" })).toBeVisible();
   await page.getByRole("button", { name: "Configurar 1 serviço" }).click();
@@ -45,7 +47,7 @@ test("cria um serviço e administra sua regra pelo dashboard móvel", async ({ p
 
   const updatedCard = page.getByRole("article", { name: "Regra YouTube" });
   await expect(updatedCard.getByText("Bloqueio temporário")).toHaveCount(0);
-  await expect(updatedCard.getByText("Remover exceção ativa")).toHaveCount(0);
+  await expect(updatedCard.getByText("Voltar à programação")).toHaveCount(0);
   await updatedCard.getByRole("link", { name: "Editar YouTube" }).click();
   await page.getByRole("button", { name: "Configurar 1 serviço" }).click();
   await expect(page.getByLabel(/Início da janela .*segunda-feira/i)).toHaveCount(2);
@@ -61,11 +63,12 @@ test("mantém login, catálogo e navegação utilizáveis em 320 pixels", async 
   await page.getByLabel("Senha").fill("preview123");
   await page.getByRole("button", { name: "Entrar no painel" }).click();
   await page.getByRole("navigation", { name: "Navegação principal" })
-    .getByRole("link", { name: "Serviços" })
+    .getByRole("link", { name: "Horários" })
     .click();
+  await page.getByRole("link", { name: "Nova regra" }).click();
 
   await expect(page.getByPlaceholder("Buscar serviço")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Selecionar Netflix" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Selecionar Discord" })).toBeVisible();
   expect(
     await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),
   ).toBe(true);
