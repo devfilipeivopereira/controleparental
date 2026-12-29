@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { api } from "../api";
 import { useLogout } from "../components/Layout";
+import { Protections } from "../components/Protections";
 
 interface IntegrationStatus {
   sync?: { state: string; lastSuccessAt: string | null; lastError: string | null };
+  version?: string | null;
 }
 
 interface ActionResult {
@@ -63,8 +66,7 @@ export function Integration() {
     <div className="page">
       <header className="page-head">
         <div>
-          <p className="eyebrow">NEXTDNS</p>
-          <h1>Integração</h1>
+          <h1>Ajustes</h1>
           <p className="muted">As credenciais ficam protegidas no servidor e nunca são exibidas aqui.</p>
         </div>
       </header>
@@ -100,6 +102,7 @@ export function Integration() {
         </div>
       </section>
       {message && <div className="notice" role="status">{message}</div>}
+      <Protections />
       <section className="info-grid">
         <article><span>01</span><h3>Agenda exata</h3><p>O painel ativa ou desativa os alvos nos horários definidos.</p></article>
         <article><span>02</span><h3>Cota estimada</h3><p>Consultas DNS são agrupadas em janelas de cinco minutos.</p></article>
@@ -114,6 +117,10 @@ export function Integration() {
           {leaving ? "Saindo…" : "Sair com segurança"}
         </button>
       </section>
+      <p className="app-version">
+        <Link to="/historico">Histórico</Link> · <Link to="/auditoria">Auditoria</Link>
+        {status.version ? ` · Versão ${status.version}` : ""}
+      </p>
     </div>
   );
 }

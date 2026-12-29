@@ -46,7 +46,9 @@ export function RuleCard({ rule, status, service, onRefresh }: Props) {
   const percentage = status.limitMinutes
     ? Math.min(100, (status.usedMinutes / status.limitMinutes) * 100)
     : 0;
-  const hasOverride = Boolean(rule.override && new Date(rule.override.expiresAt) > new Date());
+  const hasOverride = [rule.override, ...(rule.override?.resume ?? [])].some(
+    (entry) => entry && new Date(entry.expiresAt) > new Date(),
+  );
   const expiresAt =
     duration === "until"
       ? new Date(until)
@@ -147,7 +149,7 @@ export function RuleCard({ rule, status, service, onRefresh }: Props) {
         </div>
       ) : (
         <div className="schedule-only">
-          {rule.scheduleEnabled ? "Controle por horário" : "Bloqueio contínuo ativo"}
+          {rule.scheduleEnabled ? "Controle por horário" : "Bloqueio contínuo"}
         </div>
       )}
 
@@ -202,13 +204,18 @@ export function RuleCard({ rule, status, service, onRefresh }: Props) {
             Bloquear {suffix}
           </button>
         </div>
+        {rule.override && hasOverride && new Date(rule.override.expiresAt).getFullYear() >= 2090 && (
+          <p className="next-transition">
+            {rule.override.mode === "allow" ? "Liberado" : "Bloqueado"} até você mudar.
+          </p>
+        )}
         {hasOverride && (
           <button
             className="override-clear"
             disabled={busy}
             onClick={() => void run(() => api(`/api/rules/${rule.id}/override`, { method: "DELETE" }))}
           >
-            Remover exceção ativa
+            Voltar à programação
           </button>
         )}
         {error && <div className="card-error" role="alert">{error}</div>}

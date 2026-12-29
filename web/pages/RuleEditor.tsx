@@ -1,5 +1,5 @@
 import { type FormEvent, useEffect, useMemo, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { QuotaEditor } from "../components/QuotaEditor";
 import { ServiceCatalog } from "../components/ServiceCatalog";
@@ -20,6 +20,8 @@ type TargetMode = "services" | "custom";
 export function RuleEditor() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const requestedService = id ? null : searchParams.get("servico");
   const [step, setStep] = useState(1);
   const [catalog, setCatalog] = useState<Catalog>({ services: [], categories: [] });
   const [mode, setMode] = useState<TargetMode>("services");
@@ -44,6 +46,11 @@ export function RuleEditor() {
       .then(([nextCatalog, response]) => {
         if (!active) return;
         setCatalog(nextCatalog);
+        const requested = nextCatalog.services.find((service) => service.id === requestedService);
+        if (requested && !requested.configuredRuleId) {
+          setSelectedServiceIds([requested.id]);
+          setStep(2);
+        }
         if (response) {
           const rule = response.rule;
           const serviceTargets = rule.targets.filter((target) => target.kind === "service");
@@ -71,7 +78,7 @@ export function RuleEditor() {
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, requestedService]);
 
   const selectedSet = useMemo(() => new Set(selectedServiceIds), [selectedServiceIds]);
   const visibleServices = useMemo(
@@ -161,7 +168,7 @@ export function RuleEditor() {
           body: JSON.stringify(body),
         });
       }
-      navigate("/");
+      navigate("/regras");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Não foi possível salvar");
     } finally {
@@ -331,7 +338,7 @@ export function RuleEditor() {
           <button
             type="button"
             className="quiet"
-            onClick={() => (step === 1 ? navigate("/") : setStep((current) => current - 1))}
+            onClick={() => (step === 1 ? navigate("/regras") : setStep((current) => current - 1))}
           >
             {step === 1 ? "Cancelar" : "Voltar"}
           </button>

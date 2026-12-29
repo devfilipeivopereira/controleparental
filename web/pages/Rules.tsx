@@ -1,8 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 
 import { api } from "../api";
-import { QuickCategoryBlock } from "../components/QuickCategoryBlock";
 import { RuleCard } from "../components/RuleCard";
 import type { Catalog, Rule, RuleStatus } from "../types";
 
@@ -12,17 +11,9 @@ interface DashboardPayload {
   sync: { state: string; lastSuccessAt: string | null };
 }
 
-const today = new Intl.DateTimeFormat("pt-BR", {
-  weekday: "long",
-  day: "2-digit",
-  month: "long",
-}).format(new Date());
-
-export function Dashboard() {
-  const navigate = useNavigate();
+export function Rules() {
   const [data, setData] = useState<DashboardPayload | null>(null);
   const [catalog, setCatalog] = useState<Catalog>({ services: [], categories: [] });
-  const [catalogError, setCatalogError] = useState("");
   const [error, setError] = useState("");
 
   const loadDashboard = useCallback(async () => {
@@ -38,10 +29,9 @@ export function Dashboard() {
   const loadCatalog = useCallback(async () => {
     try {
       setCatalog(await api<Catalog>("/api/catalog"));
-      setCatalogError("");
       catalogLoaded.current = true;
     } catch {
-      setCatalogError("Não foi possível carregar as categorias agora.");
+      // Sem o catálogo os cartões continuam úteis, só que sem logotipo; a próxima leitura tenta de novo.
     }
   }, []);
 
@@ -93,11 +83,11 @@ export function Dashboard() {
     <div className="page dashboard-page">
       <header className="page-head dashboard-head">
         <div>
-          <p className="eyebrow">{today.toLocaleUpperCase("pt-BR")} · REDE DA CASA</p>
-          <h1>Visão geral</h1>
-          <p className="muted">Veja o estado de cada serviço e ajuste limites em poucos toques.</p>
+          <p className="eyebrow">PROGRAMAÇÃO</p>
+          <h1>Horários e cotas</h1>
+          <p className="muted">Regras que bloqueiam e liberam sozinhas, por dia da semana ou tempo de uso.</p>
         </div>
-        <Link className="primary button-link" to="/regras/nova">Adicionar serviço</Link>
+        <Link className="primary button-link" to="/regras/nova">Nova regra</Link>
       </header>
       {error && <div className="error-box" role="alert">{error}</div>}
       <section className={`health-strip${syncHealthy ? " healthy" : ""}`}>
@@ -111,13 +101,6 @@ export function Dashboard() {
           </small>
         </div>
       </section>
-      <QuickCategoryBlock
-        categories={catalog.categories}
-        rules={data?.rules ?? []}
-        {...(catalogError ? { loadError: catalogError } : {})}
-        onRefresh={loadDashboard}
-        onManage={(ruleId) => navigate(`/regras/${ruleId}`)}
-      />
       <div className="rule-grid">
         {data?.statuses.map((status) => {
           const rule = rulesById.get(status.ruleId);
